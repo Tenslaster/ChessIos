@@ -4,7 +4,9 @@ import {
 } from './model.js';
 import { ChessEngine, chooseOpponentMove, playingStyle, positionCommand } from './engine.js';
 import { drawBoard, pieceImage } from './board.js';
-import { analyzeMove, explanation, hintStyle } from './review.js';
+import { analyzeMove, evaluationFromPlayer, explanation, hintStyle } from './review.js';
+import { evaluationDisplay, positionEvaluation, whiteEvaluation } from './evaluation.js';
+import { adjacentMove, playMotion } from './motion.js';
 
 const root = document.querySelector('#app');
 const storageKey = 'chessios.v1';
@@ -28,6 +30,10 @@ let saveError;
 let notice;
 let review;
 let drill;
+let boardView;
+let renderedBoard;
+let movement;
+let evaluationRequest;
 
 try {
   if (state.active) live = boardAt(state.active.moves);
@@ -85,6 +91,11 @@ function boardOptions(board, color, extra = {}) {
   return { color, inCheck: board.isCheck(), ...extra };
 }
 
+function displayBoard(board, id, moves, options) {
+  boardView = { id, board, moves: [...moves], color: options.color, last: options.last };
+  return drawBoard(board, options);
+}
+
 function activeTab() {
   if (screen === 'review') return 'history';
   if (screen === 'drill') return 'train';
@@ -106,7 +117,18 @@ function layout(body) {
 
 function render(focus) {
   const pages = { play: state.active ? gameScreen : setupScreen, history: historyScreen, review: reviewScreen, train: trainScreen, drill: drillScreen };
+  const oldShare = root.querySelector('.eval-fill')?.style.height;
+  const oldTop = root.querySelector('.eval-track')?.dataset.top;
+  boardView = null;
   root.innerHTML = layout(pages[screen]());
+  const transition = adjacentMove(renderedBoard, boardView);
+  const samePosition = boardView && renderedBoard?.id === boardView.id &&
+    renderedBoard.color === boardView.color && renderedBoard.moves.join(' ') === boardView.moves.join(' ');
+  if (transition) movement = { ...transition, started: performance.now() };
+  else if (!samePosition) movement = null;
+  renderedBoard = boardView;
+  if (movement) playMotion(root.querySelector('.board'), movement);
+  refreshEvaluation(oldTop, oldShare);
   if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
 }
 
@@ -155,7 +177,7 @@ function gameScreen() {
   return '<div class="game-layout"><section class="board-panel"><div class="player">' +
     '<span class="avatar ai">♞</span><div><strong>Stockfish</strong><small>' + fontNumber(game.elo) + ' Elo · ' +
     colorName(opposite(game.color)) + '</small></div>' + (!human ? '<span class="turn-light" aria-label="Stockfish to move"></span>' : '') + '</div>' +
-    drawBoard(live, boardOptions(live, game.color, { action: 'live-square', selected, legal, last, hint: hint && (hint.revealed ? hint.move : hint.move.slice(0, 2)) })) +
+    displayBoard(live, game.id, game.moves, boardOptions(live, game.color, { action: 'live-square', selected, legal, last, hint: hint && (hint.revealed ? hint.move : hint.move.slice(0, 2)) })) +
     '<div class="player self"><span class="avatar user">' + pieceImage('k', game.color) +
     '</span><div><strong>You</strong><small>' + colorName(game.color) + '</small></div>' +
     (human ? '<span class="turn-light" aria-label="You to move"></span>' : '') + '</div></section>' +
@@ -213,12 +235,18 @@ function historyScreen() {
 }
 
 function reviewScreen() {
-  const { game, ply, flipped, variation, step, mistakesOnly } = review;
-  const board = boardAt(game.moves, variation ? variation.ply : ply);
+  const { game, ply, flipped, variation, line, step, mistakesOnly } = review;
+  const moves = game.moves.slice(0, variation ? variation.ply : ply);
+  const board = boardAt(moves);
   let last = board.history({ verbose: true }).at(-1);
-  if (variation) {
-    for (const move of variation.bestPv.slice(0, step)) last = board.move(move);
+  const sequence = variation && (line === 'played' ? variation.playedLine : variation.bestPv);
+  if (sequence) {
+    for (const move of sequence.slice(0, step)) {
+      last = board.move(move);
+      moves.push(uci(last));
+    }
   }
+  const orientation = flipped ? opposite(game.color) : game.color;
   const reviewData = game.review;
   const rows = reviewData?.rows || [];
   const total = game.moves.filter((_, index) => index % 2 === (game.color === 'w' ? 0 : 1)).length;
@@ -226,23 +254,21 @@ function reviewScreen() {
   const displayed = mistakesOnly ? rows.filter((row) => row.loss >= 0.04) : rows;
   const busy = task?.kind === 'review';
   const result = resultLabel(game);
-  const playbackMax = variation ? variation.bestPv.length : game.moves.length;
+  const playbackMax = sequence ? sequence.length : game.moves.length;
   const playbackPosition = variation ? step : ply;
-  const lesson = selectedRow ? '<div class="lesson"><div class="lesson-heading"><strong>' +
-    escape(selectedRow.playedSan) + '</strong>' + badge(selectedRow.label, selectedRow.label.toLowerCase()) +
-    '</div><p>' + escape(explanation(selectedRow)) + '</p>' +
-    (selectedRow.bestLine.length ? '<div class="variation"><small>Stockfish line</small><strong>' +
-      escape(selectedRow.bestLine.slice(0, 5).join(' ')) + '</strong>' + btn(variation ? 'Back to game' : 'Replay line', 'variation',
-      { className: 'compact' }) + '</div>' : '') +
-    (selectedRow.loss >= 0.04 ? btn('Practice this position', 'practice-row', { className: 'quiet compact' }) : '') + '</div>' : '';
+  const lesson = selectedRow ? reviewLesson(selectedRow, game, variation && line) : '';
+  const display = evaluationDisplay(positionEvaluation(board, review, moves), orientation);
 
   return '<div class="review-top">' + btn(icon('back') + ' History', 'history', { className: 'quiet compact' }) +
     '<div class="actions">' + btn('Rematch', 'rematch', { className: 'compact' }) +
     btn(icon('share') + ' PGN', 'share', { className: 'compact' }) + '</div></div>' +
     '<div class="game-layout"><section class="board-panel review-board"><div class="review-board-heading"><span>' +
-    (variation ? 'Engine variation' : ply ? 'Move ' + Math.ceil(ply / 2) + ' · ' + (ply % 2 ? 'White' : 'Black') : 'Starting position') + '</span>' +
+    (variation ? (line === 'played' ? 'Played continuation' : 'Engine variation') : ply ? 'Move ' + Math.ceil(ply / 2) + ' · ' + (ply % 2 ? 'White' : 'Black') : 'Starting position') + '</span>' +
     btn(icon('flip'), 'flip', { className: 'quiet compact', attrs: 'aria-label="Flip board"' }) + '</div>' +
-    drawBoard(board, boardOptions(board, flipped ? opposite(game.color) : game.color, { last })) +
+    '<div class="evaluated-board"><div class="eval-track" data-top="' + display.top + '" aria-hidden="true">' +
+    '<span class="eval-fill" style="height:' + display.topShare + '%"></span></div>' +
+    displayBoard(board, game.id, moves, boardOptions(board, orientation, { last })) +
+    '</div><div class="eval-caption"><span>Position evaluation</span><strong>' + display.caption + '</strong></div>' +
     '<div class="playback" aria-label="Replay controls">' +
     [['first', 'First position', 0], ['left', 'Previous position', playbackPosition - 1],
      ['right', 'Next position', playbackPosition + 1], ['last', 'Last position', playbackMax]]
@@ -276,6 +302,77 @@ function reviewScreen() {
       'Forced moves are excluded. A loss in winning chance is shown in percentage points (pp).</p></details>' : '') + '</section></div>';
 }
 
+function reviewLesson(row, game, currentLine) {
+  const lines = row.playedUci === row.bestUci ? ['best'] : ['played', 'best'];
+  const lineCard = (kind) => {
+    const best = kind === 'best';
+    const moves = best ? row.bestLine : row.playedLine;
+    if (!moves.length) return '';
+    const active = currentLine === kind;
+    return '<div class="variation"><small>' + (best ? 'Stockfish’s choice' : 'Your move') + '</small><strong>' +
+      escape(moves.slice(0, 5).join(' ')) + '</strong><span class="line-score">' +
+      evaluationFromPlayer(best ? row.bestScore : row.playedScore) + '</span>' +
+      btn(active ? 'Back to game' : best ? 'Replay best line' : 'Replay your line', 'variation',
+        { className: 'compact', attrs: 'data-line="' + kind + '"' }) + '</div>';
+  };
+  return '<div class="lesson"><div class="lesson-heading"><strong>' +
+    escape(row.playedSan) + '</strong>' + badge(row.label, row.label.toLowerCase()) + '</div>' +
+    '<p>' + escape(explanation(row, game)) + '</p>' +
+    (row.loss >= 0.04 ? '<p class="lesson-loss">Estimated winning chance lost <strong>' +
+      Math.round(row.loss * 100) + ' percentage points</strong></p>' : '') +
+    '<div class="review-lines">' + lines.map(lineCard).join('') + '</div>' +
+    (row.loss >= 0.04 ? btn('Practice this position', 'practice-row', { className: 'quiet compact' }) : '') + '</div>';
+}
+
+function stopEvaluation() {
+  if (!evaluationRequest) return;
+  clearTimeout(evaluationRequest.timer);
+  evaluationRequest.controller.abort();
+  evaluationRequest = null;
+}
+
+function refreshEvaluation(oldTop, oldShare) {
+  if (screen !== 'review') {
+    stopEvaluation();
+    return;
+  }
+  const view = review;
+  const { board, moves, color } = boardView;
+  const key = moves.join(' ');
+  const score = positionEvaluation(board, view, moves);
+  const display = evaluationDisplay(score, color);
+  const fill = root.querySelector('.eval-fill');
+  const height = display.topShare + '%';
+  if (oldTop === display.top && oldShare && oldShare !== height && score &&
+      !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    fill.animate([{ height: oldShare }, { height }], { duration: 240, easing: 'ease-out' });
+  }
+  fill.style.height = height;
+  root.querySelector('.eval-caption strong').textContent = display.caption;
+
+  if (score !== undefined || task || evaluationRequest?.view !== view || evaluationRequest?.key !== key) {
+    stopEvaluation();
+  }
+  if (score !== undefined || task || evaluationRequest) return;
+  const controller = new AbortController();
+  const request = { view, key, controller };
+  evaluationRequest = request;
+  request.timer = setTimeout(async () => {
+    try {
+      const result = await engine.search(positionCommand(moves), { limit: 'depth 12' }, controller.signal);
+      controller.signal.throwIfAborted();
+      view.evaluations.set(key, whiteEvaluation(result.lines[0]?.score, board.turn()));
+    } catch {
+      if (!controller.signal.aborted) view.evaluations.set(key, null);
+    } finally {
+      if (evaluationRequest === request) {
+        evaluationRequest = null;
+        refreshEvaluation(display.top, height);
+      }
+    }
+  }, 130);
+}
+
 function trainScreen() {
   const queue = practiceQueue(state.history, state.drills);
   const remaining = queue.filter((item) => !item.mastered);
@@ -294,13 +391,18 @@ function trainScreen() {
 
 function drillScreen() {
   const { game, row, status, move, revealed, hinting, attempts } = drill;
-  const board = boardAt(game.moves, row.ply);
+  const moves = game.moves.slice(0, row.ply);
+  const board = boardAt(moves);
+  if (status === 'solved' && move) {
+    board.move(move);
+    moves.push(move);
+  }
   const legal = selected ? board.moves({ square: selected, verbose: true }) : [];
   const text = status === 'solved' ? (revealed ? 'That was a strong move. Try again later without the solution.' : 'Position mastered. That move preserved your chances.') :
     status === 'checking' ? 'Checking your move…' :
     status === 'retry' ? 'There is a stronger move here. Try again.' : colorName(game.color) + ' to move. Find a stronger option.';
   return '<div class="review-top">' + btn(icon('back') + ' Practice', 'train', { className: 'quiet compact' }) + '</div>' +
-    '<div class="game-layout"><section class="board-panel">' + drawBoard(board, boardOptions(board, game.color, {
+    '<div class="game-layout"><section class="board-panel">' + displayBoard(board, game.id + ':drill:' + row.ply, moves, boardOptions(board, game.color, {
       action: 'drill-square', selected, legal: status === 'solved' ? [] : legal,
       last: board.history({ verbose: true }).at(-1), hint: (revealed || status === 'solved') ? (move || row.bestUci) : hinting ? row.bestUci.slice(0, 2) : '',
     })) + '</section><section class="panel game-details"><h1>Find the better move</h1>' +
@@ -465,7 +567,8 @@ function tapSquare(board, square, action, play) {
 }
 
 function openReview(game) {
-  review = { game, ply: game.moves.length, flipped: false, variation: null, step: 0, mistakesOnly: false };
+  review = { game, ply: game.moves.length, flipped: false, variation: null, line: null,
+    step: 0, mistakesOnly: false, evaluations: new Map() };
   navigate('review');
 }
 
@@ -483,6 +586,7 @@ function startReview() {
       signal.throwIfAborted();
       progress.rows.push(row);
       persist();
+      refreshEvaluation();
       // Update only the progress meter while the user is browsing the review.
       const progressElement = root.querySelector('.review-progress');
       if (progressElement) {
@@ -623,8 +727,9 @@ const actions = {
     else showPly(Number(ply));
   },
   flip: () => { review.flipped = !review.flipped; render(); },
-  variation: () => {
-    review.variation = review.variation ? null : currentReviewRow();
+  variation: ({ line }) => {
+    review.variation = review.variation && review.line === line ? null : currentReviewRow();
+    review.line = line;
     review.step = 0;
     render();
   },

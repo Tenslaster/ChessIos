@@ -9,7 +9,7 @@ ChessIos is an offline chess trainer for iPhone and iPad. Play Stockfish at a di
 | In the app | What you can do |
 | --- | --- |
 | **Play** | Choose White, Black, or a random side. Set a custom AI difficulty from 400 to 3000 Elo or pick a preset. Turn on training help for legal-move highlights, hints, and takebacks. Resume an unfinished game when you reopen the app. |
-| **Game review** | See your precision percentage and which moves were strongest or cost you the most. Replay the game or follow Stockfish’s suggested line on the board. Review automatically begins when you finish a game, and you can pause and continue it. |
+| **Game review** | See your precision percentage and which moves were strongest or cost you the most. Step through your game with the black-and-white evaluation bar, then replay your move or Stockfish’s alternative. Review automatically begins when you finish a game, and you can pause and continue it. |
 | **Practice** | Retry positions from your own games, starting with the largest mistakes. Ask for a hint, try a different move, or reveal the solution. Solve a position without revealing the solution to mark it mastered. |
 | **History** | Reopen past games, track wins and recent precision, start a rematch, or export a game as a standard PGN file. |
 

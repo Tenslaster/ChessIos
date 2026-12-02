@@ -5,6 +5,8 @@ import { createInterface } from 'node:readline';
 import { Chess, boardAt, finish, gradeMove, makePgn, newGame, outcome, precision, practiceQueue, restore } from '../web/model.js';
 import { ChessEngine, chooseOpponentMove, parseInfo, playingStyle, positionCommand } from '../web/engine.js';
 import { analyzeMove, explanation } from '../web/review.js';
+import { evaluationDisplay, positionEvaluation, whiteEvaluation } from '../web/evaluation.js';
+import { adjacentMove, movementSquares } from '../web/motion.js';
 
 const startingDate = new Date('2026-12-02T12:00:00Z');
 const fool = ['f2f3', 'e7e5', 'g2g4', 'd8h4'];
@@ -102,4 +104,47 @@ test('a canceled engine search can be restarted', async (t) => {
   await assert.rejects(pending, { name: 'AbortError' });
   const { move } = await engine.search('startpos', { limit: 'depth 4' });
   assert.doesNotThrow(() => new Chess().move(move));
+});
+
+test('review evaluation follows the board orientation and handles terminal positions', () => {
+  const win = whiteEvaluation({ kind: 'cp', value: 240 }, 'b');
+  assert.deepEqual(win, { kind: 'cp', value: -240 });
+  const whiteBottom = evaluationDisplay(win, 'w');
+  const blackBottom = evaluationDisplay(win, 'b');
+  assert.equal(whiteBottom.caption, 'Black +2.40');
+  assert.equal(blackBottom.caption, whiteBottom.caption);
+  assert.equal(whiteBottom.top, 'b');
+  assert(whiteBottom.topShare > 50);
+  assert.equal(whiteBottom.topShare + blackBottom.topShare, 100);
+  assert.deepEqual(whiteEvaluation({ kind: 'mate', value: 3 }, 'b', true), { kind: 'mate', value: -2 });
+
+  const row = { ply: 2, playedScore: { kind: 'mate', value: -1 }, bestScore: { kind: 'cp', value: -60 } };
+  const view = { game: { color: 'w', review: { rows: [row] } }, evaluations: new Map() };
+  assert.equal(positionEvaluation(boardAt(fool, 2), view, fool.slice(0, 2)).value, -60);
+  assert.equal(positionEvaluation(boardAt(fool, 3), view, fool.slice(0, 3)).value, -1);
+  assert.equal(evaluationDisplay(positionEvaluation(boardAt(fool), view, fool), 'w').caption, 'Black checkmates');
+});
+
+test('review coaching explains a concrete material mistake from a saved SAN continuation', () => {
+  const game = { moves: ['e2e4', 'e7e5', 'd1h5', 'b8c6', 'h5e5'], color: 'w' };
+  const row = {
+    ply: 4, label: 'Blunder', loss: .55, playedUci: 'h5e5', bestUci: 'f1c4',
+    playedSan: 'Qxe5+', bestSan: 'Bc4',
+    playedLine: ['Qxe5+', 'Nxe5'], bestLine: ['Bc4', 'Nf6'],
+    playedScore: { kind: 'cp', value: -800 }, bestScore: { kind: 'cp', value: 8 },
+  };
+  assert.match(explanation(row, game), /Nxe5 takes your queen on e5/);
+  assert.match(explanation(row, game), /8 points of material worse off/);
+  assert.match(explanation(row, game), /Bc4/);
+});
+
+test('an adjacent replay animates both castling pieces and reverses direction when going back', () => {
+  const before = { id: 'replay', color: 'w', moves: ['e2e4'] };
+  const after = { ...before, moves: ['e2e4', 'e8c8'], last: { from: 'e8', to: 'c8', flags: 'q' } };
+  const forward = adjacentMove(before, after);
+  const backward = adjacentMove(after, before);
+  assert.deepEqual(movementSquares(forward.move, forward.backward), [['e8', 'c8'], ['a8', 'd8']]);
+  assert.deepEqual(movementSquares(backward.move, backward.backward), [['c8', 'e8'], ['d8', 'a8']]);
+  assert.equal(adjacentMove(before, { ...after, color: 'b' }), null);
+  assert.equal(adjacentMove(before, { ...after, moves: ['d2d4', 'e8c8'] }), null);
 });
