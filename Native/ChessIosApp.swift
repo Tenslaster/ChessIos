@@ -30,6 +30,7 @@ private struct ChessWebView: UIViewRepresentable {
         view.scrollView.backgroundColor = view.backgroundColor
         view.scrollView.contentInsetAdjustmentBehavior = .never
 
+        context.coordinator.preventDoubleTapZoom(in: view)
         context.coordinator.load(in: view)
         return view
     }
@@ -40,7 +41,35 @@ private struct ChessWebView: UIViewRepresentable {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "chess")
     }
 
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIGestureRecognizerDelegate {
+        func preventDoubleTapZoom(in view: WKWebView) {
+            // Older iOS WebKit can still zoom on a double tap with touch-action: manipulation.
+            for fingers in 1...2 {
+                let doubleTap = UITapGestureRecognizer(target: nil, action: nil)
+                doubleTap.numberOfTapsRequired = 2
+                doubleTap.numberOfTouchesRequired = fingers
+                doubleTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+                doubleTap.cancelsTouchesInView = false
+                doubleTap.delaysTouchesBegan = false
+                doubleTap.delaysTouchesEnded = false
+                doubleTap.delegate = self
+                view.addGestureRecognizer(doubleTap)
+            }
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            guard let doubleTap = gestureRecognizer as? UITapGestureRecognizer,
+                  let view = doubleTap.view as? WKWebView,
+                  let tap = otherGestureRecognizer as? UITapGestureRecognizer,
+                  let target = tap.view else { return false }
+            return tap.numberOfTapsRequired == 2 &&
+                tap.numberOfTouchesRequired == doubleTap.numberOfTouchesRequired &&
+                target.isDescendant(of: view.scrollView)
+        }
+
         private let webDirectory = Bundle.main.resourceURL?.appendingPathComponent("dist", isDirectory: true)
 
         private func saveLocation() throws -> URL {
