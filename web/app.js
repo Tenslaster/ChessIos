@@ -1,0 +1,675 @@
+import {
+  Chess, MAX_ELO, MIN_ELO, REVIEW_VERSION, boardAt, colorName, finish, limitElo, makePgn, newGame,
+  opposite, outcome, practiceQueue, precision, restore, resultLabel, uci, winChance,
+} from './model.js';
+import { ChessEngine, chooseOpponentMove, playingStyle, positionCommand } from './engine.js';
+import { drawBoard, pieceImage } from './board.js';
+import { analyzeMove, explanation, hintStyle } from './review.js';
+
+const root = document.querySelector('#app');
+const storageKey = 'chessios.v1';
+const native = window.webkit?.messageHandlers?.chess;
+function readSaved() {
+  try {
+    return native ? window.chessIosInitialState : localStorage.getItem(storageKey);
+  } catch {
+    return null;
+  }
+}
+const state = restore(readSaved());
+const engine = new ChessEngine();
+let live = new Chess();
+let screen = 'play';
+let selected;
+let hint;
+let task;
+let error;
+let saveError;
+let notice;
+let review;
+let drill;
+
+try {
+  if (state.active) live = boardAt(state.active.moves);
+} catch {
+  state.active = null;
+}
+
+function persist() {
+  try {
+    const json = JSON.stringify(state);
+    if (native) native.postMessage({ action: 'save', text: json });
+    else localStorage.setItem(storageKey, json);
+    saveError = '';
+  } catch {
+    saveError = 'Your changes could not be saved on this device.';
+  }
+}
+
+window.chessIosSaveFailed = () => {
+  saveError = 'Your changes could not be saved on this device.';
+  render();
+};
+
+const escape = (text = '') => String(text).replace(/[&<>"']/g, (character) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+const fontNumber = (n) => n.toLocaleString();
+const percent = (n, decimals = 0) => Number.isFinite(n) ? n.toFixed(decimals) + '%' : '—';
+const date = (stamp) => new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(stamp));
+const gameLength = (game) => Math.ceil(game.moves.length / 2);
+const btn = (label, action, options = {}) =>
+  '<button type="button" class="button ' + (options.className || '') + '" data-action="' + action + '"' +
+  (options.disabled ? ' disabled' : '') + (options.attrs ? ' ' + options.attrs : '') + '>' + label + '</button>';
+const badge = (label, tone = '') => '<span class="badge ' + tone + '">' + escape(label) + '</span>';
+const icons = {
+  play: '<path d="M6 20h12M7 17h10l-1.2-4.6V8.8h2.1V4H15v2h-2V4h-2v2H9V4H6v4.8h2.1v3.6L7 17Z"/>',
+  history: '<path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4-1v5l3 2"/>',
+  train: '<path d="M12 21v-8m0 3C12 9 8 6 3 6c0 6 3 10 9 10Zm0-3c0-6 3-9 9-9 0 5-3 9-9 9Z"/>',
+  arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  back: '<path d="M19 12H5m6 6-6-6 6-6"/>',
+  left: '<path d="m15 18-6-6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  first: '<path d="M5 5v14m13-13-6 6 6 6"/>',
+  last: '<path d="M19 5v14M6 6l6 6-6 6"/>',
+  hint: '<path d="M9 18h6m-5 3h4m2-6a6 6 0 1 0-8 0l1 1h6l1-1Z"/>',
+  undo: '<path d="M3 13h11a5 5 0 0 1 0 10M3 13l5-5m-5 5 5 5" transform="translate(0 -3)"/>',
+  flag: '<path d="M5 21V4m0 1c4-4 9 4 14 0v9c-5 4-10-4-14 0"/>',
+  share: '<path d="M12 15V3m-4 4 4-4 4 4m3 5v8H5v-8"/>',
+  flip: '<path d="M4 7h15m-4-4 4 4-4 4m5 6H5m4 4-4-4 4-4"/>',
+};
+const icon = (kind) => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">' + icons[kind] + '</svg>';
+const openingPreview = new Chess();
+for (const move of ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5']) openingPreview.move(move);
+
+function boardOptions(board, color, extra = {}) {
+  return { color, inCheck: board.isCheck(), ...extra };
+}
+
+function activeTab() {
+  if (screen === 'review') return 'history';
+  if (screen === 'drill') return 'train';
+  return screen;
+}
+
+function layout(body) {
+  const tabs = [['play', 'Play'], ['history', 'History'], ['train', 'Practice']];
+  return '<div class="shell"><header class="topbar"><div class="topbar-inner"><button type="button" class="brand" data-action="play" aria-label="ChessIos home">' +
+    '<span class="brand-mark">♞</span><span>Chess<span class="brand-accent">Ios</span></span></button>' +
+    '<span class="offline"><span></span>Offline</span></div></header><main id="content">' +
+    (saveError ? '<p class="feedback warning" role="alert">' + escape(saveError) + '</p>' : '') +
+    body + '</main><nav class="tabs" aria-label="Main navigation"><div class="tabs-inner">' +
+    tabs.map(([id, label]) => '<button type="button" data-action="' + id + '" ' +
+      (activeTab() === id ? 'aria-current="page"' : '') + '>' + icon(id) + '<span>' + label + '</span></button>').join('') +
+    '</div></nav></div><dialog id="dialog"></dialog><div id="notice" class="notice" role="status">' +
+    (notice ? escape(notice) : '') + '</div>';
+}
+
+function render(focus) {
+  const pages = { play: state.active ? gameScreen : setupScreen, history: historyScreen, review: reviewScreen, train: trainScreen, drill: drillScreen };
+  root.innerHTML = layout(pages[screen]());
+  if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
+}
+
+function announce(text) {
+  notice = text;
+  const element = document.querySelector('#notice');
+  if (element) element.textContent = text;
+  setTimeout(() => {
+    if (notice !== text) return;
+    notice = null;
+    const current = document.querySelector('#notice');
+    if (current) current.textContent = '';
+  }, 2600);
+}
+
+function setupScreen() {
+  const { elo, side, assist } = state.settings;
+  const sides = [['w', 'White'], ['b', 'Black'], ['random', 'Random']];
+  return '<section class="welcome"><div><h1>Play the engine.</h1><p>Set the challenge, play a game, and learn from your moves.</p></div>' +
+    '<div class="hero-board">' + drawBoard(openingPreview, { muted: true, preview: true }) + '</div></section>' +
+    '<section class="panel setup"><div class="section-heading"><div><h2>New game</h2><p>Stockfish 18</p></div><span class="section-symbol">♞</span></div>' +
+    '<div class="setup-grid"><div class="configuration"><h3>Play as</h3><div class="side-options" aria-label="Play as">' +
+    sides.map(([id, label]) => '<button type="button" class="side" data-action="choose-side" data-side="' + id +
+      '" aria-pressed="' + (id === side) + '"><span class="side-piece">' +
+      (id === 'random' ? '◐' : pieceImage('k', id)) + '</span>' + label + '</button>').join('') + '</div></div>' +
+    '<div class="configuration"><div class="rating-heading"><label for="elo-entry">AI strength</label>' +
+    '<div class="elo-entry"><input id="elo-entry" type="number" inputmode="numeric" step="1" min="' + MIN_ELO +
+    '" max="' + MAX_ELO + '" value="' + elo + '"><span> ELO</span></div></div>' +
+    '<input id="elo-slider" class="elo-slider" type="range" min="' + MIN_ELO + '" max="' + MAX_ELO +
+    '" value="' + elo + '" aria-label="Estimated opponent Elo"><div class="range-labels"><span>400</span><span>3,000</span></div>' +
+    '<div class="presets" aria-label="Elo presets">' + [600, 1000, 1400, 1800, 2200, 2600].map((value) =>
+      '<button type="button" data-action="elo-preset" data-elo="' + value + '" aria-pressed="' + (elo === value) +
+      '">' + fontNumber(value) + '</button>').join('') + '</div><p class="muted small">Approximate playing strength.</p></div></div>' +
+    '<label class="toggle"><span><strong>Training help</strong><small>Show legal moves and enable hints and takebacks.</small></span>' +
+    '<input id="assist" type="checkbox" ' + (assist ? 'checked' : '') + '><span class="switch" aria-hidden="true"></span></label>' +
+    btn('Start game ' + icon('arrow'), 'start', { className: 'primary wide' }) + '</section>';
+}
+
+function gameScreen() {
+  const game = state.active;
+  const human = live.turn() === game.color;
+  const last = live.history({ verbose: true }).at(-1);
+  const legal = selected && game.assist ? live.moves({ square: selected, verbose: true }) : [];
+  const message = error || (task?.kind === 'ai' || !human ? 'Stockfish is thinking…' :
+    task?.kind === 'hint' ? 'Finding a hint…' : live.isCheck() ? 'You’re in check' : 'Your move');
+  return '<div class="game-layout"><section class="board-panel"><div class="player">' +
+    '<span class="avatar ai">♞</span><div><strong>Stockfish</strong><small>' + fontNumber(game.elo) + ' Elo · ' +
+    colorName(opposite(game.color)) + '</small></div>' + (!human ? '<span class="turn-light" aria-label="Stockfish to move"></span>' : '') + '</div>' +
+    drawBoard(live, boardOptions(live, game.color, { action: 'live-square', selected, legal, last, hint: hint && (hint.revealed ? hint.move : hint.move.slice(0, 2)) })) +
+    '<div class="player self"><span class="avatar user">' + pieceImage('k', game.color) +
+    '</span><div><strong>You</strong><small>' + colorName(game.color) + '</small></div>' +
+    (human ? '<span class="turn-light" aria-label="You to move"></span>' : '') + '</div></section>' +
+    '<section class="panel game-details"><h1>Practice game</h1><p class="game-message ' + (error ? 'warning' : '') + '" role="status">' +
+    escape(message) + '</p>' + (hint ? '<p class="feedback">' +
+      (hint.revealed ? 'Try <strong>' + escape(hint.san) + '</strong>.' : 'Consider the piece on <strong>' + hint.move.slice(0, 2) + '</strong>.') +
+      (hint.revealed ? '' : ' ' + btn('Show move', 'reveal-hint', { className: 'quiet compact' })) + '</p>' : '') +
+    (error && !human ? btn('Retry engine', 'retry-ai', { className: 'primary' }) : '') +
+    '<div class="actions">' + (game.assist ? btn(icon('hint') + ' Hint', 'hint', { disabled: !human || Boolean(task) }) +
+      btn(icon('undo') + ' Take back', 'undo', { disabled: !game.moves.some((_, index) => index % 2 === (game.color === 'w' ? 0 : 1)) }) : '') +
+    btn(icon('flag') + ' Resign', 'resign', { className: 'quiet' }) + '</div>' +
+    '<h2 class="moves-title">Moves</h2>' + movesTable(live.history(), null) + '</section></div>';
+}
+
+function movesTable(moves, selectedPly) {
+  if (!moves.length) return '<p class="muted small">Moves will appear here.</p>';
+  const entry = (index) => {
+    if (!moves[index]) return '<span></span>';
+    if (selectedPly === null) return '<span class="move">' + escape(moves[index]) + '</span>';
+    return '<button type="button" class="move ' + (index + 1 === selectedPly ? 'current' : '') + '" data-action="review-ply" data-ply="' +
+      (index + 1) + '" aria-label="Move ' + (Math.floor(index / 2) + 1) + (index % 2 ? ' Black, ' : ' White, ') + escape(moves[index]) + '">' +
+      escape(moves[index]) + '</button>';
+  };
+  let rows = '';
+  for (let index = 0; index < moves.length; index += 2) {
+    rows += '<div class="move-row"><span>' + (index / 2 + 1) + '.</span>' + entry(index) + entry(index + 1) + '</div>';
+  }
+  return '<div class="move-table" aria-label="Move list">' + rows + '</div>';
+}
+
+function historyScreen() {
+  const { history } = state;
+  const reviewed = history.filter((game) => game.review?.complete && Number.isFinite(game.review.precision));
+  const recent = reviewed.slice(0, 10).reverse();
+  const wins = history.filter((game) => resultLabel(game) === 'Win').length;
+  const average = recent.length ? recent.reduce((sum, game) => sum + game.review.precision, 0) / recent.length : null;
+  const trend = recent.length ? '<div class="chart" role="img" aria-label="Precision in the latest ' + recent.length +
+    ' reviewed games, oldest to newest: ' + recent.map((game) => percent(game.review.precision)).join(', ') + '">' +
+    recent.map((game) => '<div title="' + percent(game.review.precision, 1) + '" style="--score:' + Math.round(game.review.precision) + '%"></div>').join('') +
+    '</div>' : '<p class="muted small">Review a completed game to see your precision trend.</p>';
+  return '<div class="page-heading"><h1>Game history</h1><p>See how your decisions improve across games.</p></div>' +
+    '<div class="summary-grid"><div class="panel stat"><span>Games</span><strong>' + history.length + '</strong></div>' +
+    '<div class="panel stat"><span>Wins</span><strong>' + wins + '</strong></div>' +
+    '<div class="panel stat"><span>Recent precision</span><strong>' + percent(average) + '</strong></div></div>' +
+    '<section class="panel trend"><div class="section-heading"><div><h2>Precision trend</h2><p>Last ' + (recent.length || 10) + ' reviewed games</p></div></div>' +
+    trend + '</section><section class="panel list"><h2>Completed games</h2>' +
+    (history.length ? history.map((game) => {
+      const result = resultLabel(game);
+      return '<button type="button" class="list-row" data-action="open-review" data-id="' + escape(game.id) + '">' +
+        '<span class="list-main"><strong>AI ' + fontNumber(game.elo) + ' · ' + colorName(game.color) + '</strong><small>' +
+        escape(date(game.endedAt)) + ' · ' + gameLength(game) + ' moves</small></span><span class="list-end">' +
+        badge(result, result.toLowerCase()) + '<small>' +
+        (game.review?.complete ? percent(game.review.precision, 1) : 'Review') + '</small></span>' + icon('right') + '</button>';
+    }).join('') : '<p class="empty">Your completed games will appear here.</p>') + '</section>';
+}
+
+function reviewScreen() {
+  const { game, ply, flipped, variation, step, mistakesOnly } = review;
+  const board = boardAt(game.moves, variation ? variation.ply : ply);
+  let last = board.history({ verbose: true }).at(-1);
+  if (variation) {
+    for (const move of variation.bestPv.slice(0, step)) last = board.move(move);
+  }
+  const reviewData = game.review;
+  const rows = reviewData?.rows || [];
+  const total = game.moves.filter((_, index) => index % 2 === (game.color === 'w' ? 0 : 1)).length;
+  const selectedRow = variation || rows.find((row) => row.ply + 1 === ply);
+  const displayed = mistakesOnly ? rows.filter((row) => row.loss >= 0.04) : rows;
+  const busy = task?.kind === 'review';
+  const result = resultLabel(game);
+  const playbackMax = variation ? variation.bestPv.length : game.moves.length;
+  const playbackPosition = variation ? step : ply;
+  const lesson = selectedRow ? '<div class="lesson"><div class="lesson-heading"><strong>' +
+    escape(selectedRow.playedSan) + '</strong>' + badge(selectedRow.label, selectedRow.label.toLowerCase()) +
+    '</div><p>' + escape(explanation(selectedRow)) + '</p>' +
+    (selectedRow.bestLine.length ? '<div class="variation"><small>Stockfish line</small><strong>' +
+      escape(selectedRow.bestLine.slice(0, 5).join(' ')) + '</strong>' + btn(variation ? 'Back to game' : 'Replay line', 'variation',
+      { className: 'compact' }) + '</div>' : '') +
+    (selectedRow.loss >= 0.04 ? btn('Practice this position', 'practice-row', { className: 'quiet compact' }) : '') + '</div>' : '';
+
+  return '<div class="review-top">' + btn(icon('back') + ' History', 'history', { className: 'quiet compact' }) +
+    '<div class="actions">' + btn('Rematch', 'rematch', { className: 'compact' }) +
+    btn(icon('share') + ' PGN', 'share', { className: 'compact' }) + '</div></div>' +
+    '<div class="game-layout"><section class="board-panel review-board"><div class="review-board-heading"><span>' +
+    (variation ? 'Engine variation' : ply ? 'Move ' + Math.ceil(ply / 2) + ' · ' + (ply % 2 ? 'White' : 'Black') : 'Starting position') + '</span>' +
+    btn(icon('flip'), 'flip', { className: 'quiet compact', attrs: 'aria-label="Flip board"' }) + '</div>' +
+    drawBoard(board, boardOptions(board, flipped ? opposite(game.color) : game.color, { last })) +
+    '<div class="playback" aria-label="Replay controls">' +
+    [['first', 'First position', 0], ['left', 'Previous position', playbackPosition - 1],
+     ['right', 'Next position', playbackPosition + 1], ['last', 'Last position', playbackMax]]
+      .map(([symbol, label, value]) => btn(icon(symbol), 'step', {
+        className: 'compact', attrs: 'aria-label="' + label + '" data-ply="' + value + '"',
+        disabled: value === playbackPosition || value < 0 || value > playbackMax,
+      })).join('') + '</div>' + movesTable(boardAt(game.moves).history(), ply) + '</section>' +
+    '<section class="panel review-details"><div class="section-heading"><div><h1>Game review</h1><p>' +
+    colorName(game.color) + ' · AI ' + fontNumber(game.elo) + ' · ' + escape(game.result.reason) + '</p></div>' +
+    badge(result, result.toLowerCase()) + '</div>' +
+    '<div class="precision"><strong>' + percent(reviewData?.complete ? reviewData.precision : precision(rows), 1) +
+    '</strong><span>' + (reviewData?.complete ? 'Game precision' : 'Running precision') + '</span></div>' +
+    (total === 0 ? '<p class="muted small">Play at least one move to get a precision score.</p>' : '') +
+    (busy ? '<div class="review-progress" role="status"><p>Analyzing your moves · ' + rows.length + '/' + total + '</p>' +
+      '<progress max="' + total + '" value="' + rows.length + '"></progress>' +
+      btn('Pause', 'pause-review', { className: 'quiet compact' }) + '</div>' :
+      !reviewData?.complete && total ? btn(rows.length ? 'Continue analysis' : 'Analyze game', 'analyze', { className: 'primary wide' }) : '') +
+    (error ? '<p class="feedback warning" role="alert">' + escape(error) + '</p>' : '') + lesson +
+    (rows.length ? '<div class="section-heading review-filter"><h2>Your moves</h2><label><input type="checkbox" id="mistakes-only" ' +
+      (mistakesOnly ? 'checked' : '') + '> Mistakes only</label></div><div class="review-rows">' +
+      (displayed.length ? displayed.map((row) =>
+        '<button type="button" class="analysis-row ' + (selectedRow?.ply === row.ply ? 'current' : '') +
+        '" data-action="review-ply" data-ply="' + (row.ply + 1) + '">' +
+        '<span><strong>' + (Math.floor(row.ply / 2) + 1) + (row.ply % 2 ? '… ' : '. ') + escape(row.playedSan) +
+        '</strong><small>' + (row.playedUci !== row.bestUci ? 'Better line: ' + escape(row.bestSan) : 'Engine choice') +
+        '</small></span>' + badge(row.label, row.label.toLowerCase()) + '<span class="loss">' +
+        (row.loss ? '−' + Math.round(row.loss * 100) + ' pp' : '—') + '</span></button>').join('') :
+        '<p class="muted small">No mistakes in the moves reviewed so far.</p>') + '</div>' +
+      '<details class="scoring"><summary>How precision is calculated</summary><p>Stockfish compares each move with its top choice ' +
+      'at the same search depth. Precision averages how much winning chance your moves preserved. ' +
+      'Forced moves are excluded. A loss in winning chance is shown in percentage points (pp).</p></details>' : '') + '</section></div>';
+}
+
+function trainScreen() {
+  const queue = practiceQueue(state.history, state.drills);
+  const remaining = queue.filter((item) => !item.mastered);
+  const rows = queue.map((item) => '<button type="button" class="list-row" data-action="open-drill" data-key="' + escape(item.key) + '">' +
+    '<span class="list-main"><strong>Find a better move</strong><small>' + colorName(item.game.color) + ' · Move ' +
+    (Math.floor(item.row.ply / 2) + 1) + ' · AI ' + fontNumber(item.game.elo) + '</small></span><span class="list-end">' +
+    badge(item.mastered ? 'Mastered' : item.row.label, item.mastered ? 'win' : item.row.label.toLowerCase()) +
+    '</span>' + icon('right') + '</button>').join('');
+  return '<div class="page-heading"><h1>Practice your mistakes</h1><p>Try the positions where you gave up the most winning chances.</p></div>' +
+    '<div class="summary-grid two"><div class="panel stat"><span>To practice</span><strong>' + remaining.length +
+    '</strong></div><div class="panel stat"><span>Mastered</span><strong>' + (queue.length - remaining.length) + '</strong></div></div>' +
+    '<section class="panel list"><h2>Your positions</h2>' +
+    (remaining.length ? btn('Start next position ' + icon('arrow'), 'next-drill', { className: 'primary wide' }) : '') +
+    (queue.length ? rows : '<p class="empty">Complete a game review to build a practice set from your mistakes.</p>') + '</section>';
+}
+
+function drillScreen() {
+  const { game, row, status, move, revealed, hinting, attempts } = drill;
+  const board = boardAt(game.moves, row.ply);
+  const legal = selected ? board.moves({ square: selected, verbose: true }) : [];
+  const text = status === 'solved' ? (revealed ? 'That was a strong move. Try again later without the solution.' : 'Position mastered. That move preserved your chances.') :
+    status === 'checking' ? 'Checking your move…' :
+    status === 'retry' ? 'There is a stronger move here. Try again.' : colorName(game.color) + ' to move. Find a stronger option.';
+  return '<div class="review-top">' + btn(icon('back') + ' Practice', 'train', { className: 'quiet compact' }) + '</div>' +
+    '<div class="game-layout"><section class="board-panel">' + drawBoard(board, boardOptions(board, game.color, {
+      action: 'drill-square', selected, legal: status === 'solved' ? [] : legal,
+      last: board.history({ verbose: true }).at(-1), hint: (revealed || status === 'solved') ? (move || row.bestUci) : hinting ? row.bestUci.slice(0, 2) : '',
+    })) + '</section><section class="panel game-details"><h1>Find the better move</h1>' +
+    '<p class="muted">Move ' + (Math.floor(row.ply / 2) + 1) + ' · ' + colorName(game.color) + '</p>' +
+    '<p class="feedback" role="status">' + escape(error || text) + '</p>' +
+    (attempts ? '<p class="small muted">Attempts: ' + attempts + '</p>' : '') +
+    (revealed || status === 'solved' ? '<div class="variation"><small>Stockfish line</small><strong>' +
+      escape(row.bestLine.slice(0, 5).join(' ')) + '</strong></div>' : '') +
+    '<div class="actions">' + (status !== 'solved' ? btn(icon('hint') + ' Hint', 'drill-hint', { disabled: status === 'checking' || revealed }) +
+      btn('Show solution', 'drill-reveal', { disabled: status === 'checking' }) :
+      btn('Next position ' + icon('arrow'), 'next-drill', { className: 'primary' })) + '</div></section></div>';
+}
+
+function stopTask() {
+  if (!task) return;
+  const previous = task;
+  task = null;
+  previous.controller.abort();
+}
+
+function runTask(kind, work) {
+  stopTask();
+  const current = { kind, controller: new AbortController() };
+  task = current;
+  error = null;
+  render();
+  return (async () => {
+    try {
+      await work(current.controller.signal);
+    } catch (caught) {
+      if (!current.controller.signal.aborted) error = caught instanceof Error ? caught.message : 'The engine stopped. Try again.';
+    } finally {
+      if (task === current) {
+        task = null;
+        render();
+      }
+    }
+  })();
+}
+
+function navigate(destination) {
+  const changed = screen !== destination;
+  if (changed) stopTask();
+  screen = destination;
+  selected = null;
+  hint = null;
+  if (changed) error = null;
+  render();
+  if (changed) window.scrollTo(0, 0);
+  if (screen === 'play') maybeAskOpponent();
+}
+
+function begin(settings) {
+  stopTask();
+  state.active = newGame(settings);
+  live = new Chess();
+  error = null;
+  persist();
+  navigate('play');
+}
+
+function ended(result) {
+  stopTask();
+  const finished = finish(state.active, result);
+  state.history.unshift(finished);
+  state.active = null;
+  persist();
+  openReview(finished);
+  if (finished.moves.some((_, index) => index % 2 === (finished.color === 'w' ? 0 : 1))) startReview();
+}
+
+function commitMove(move, refocus) {
+  live.move(move);
+  state.active.moves.push(move);
+  hint = null;
+  selected = null;
+  error = null;
+  const result = outcome(live);
+  if (result) {
+    ended(result);
+    return;
+  }
+  persist();
+  render(refocus ? '[data-action="live-square"][data-square="' + move.slice(2, 4) + '"]' : undefined);
+  if (live.turn() !== state.active.color) maybeAskOpponent();
+}
+
+function maybeAskOpponent() {
+  const game = state.active;
+  if (screen !== 'play' || !game || game.color === live.turn() || task || error) return;
+  void runTask('ai', async (signal) => {
+    const result = await engine.search(positionCommand(game.moves), playingStyle(game.elo), signal);
+    signal.throwIfAborted();
+    const move = chooseOpponentMove(result, game.elo);
+    if (!live.moves({ verbose: true }).some((candidate) => uci(candidate) === move)) {
+      throw new Error('Stockfish returned an illegal move. Try again.');
+    }
+    commitMove(move);
+  });
+}
+
+function askHint() {
+  const game = state.active;
+  if (!game.assist || game.color !== live.turn()) return;
+  void runTask('hint', async (signal) => {
+    const search = await engine.search(positionCommand(game.moves), hintStyle, signal);
+    signal.throwIfAborted();
+    const candidate = live.moves({ verbose: true }).find((move) => uci(move) === search.move);
+    if (!candidate) throw new Error('No hint was available. Try again.');
+    hint = { move: search.move, san: candidate.san, revealed: false };
+  });
+}
+
+function takeBack() {
+  const game = state.active;
+  const humanPly = game.moves.findLastIndex((_, index) => index % 2 === (game.color === 'w' ? 0 : 1));
+  if (!game.assist || humanPly < 0) return;
+  stopTask();
+  game.moves = game.moves.slice(0, humanPly);
+  live = boardAt(game.moves);
+  error = null;
+  persist();
+  navigate('play');
+}
+
+function confirmAction(title, text, action, accept) {
+  const dialog = document.querySelector('#dialog');
+  dialog.innerHTML = '<h2>' + title + '</h2><p>' + text + '</p><div class="actions">' +
+    btn('Cancel', 'close-dialog', { className: 'quiet' }) + btn(accept, action, { className: 'primary' }) + '</div>';
+  dialog.showModal();
+}
+
+function promotionDialog(moves, play) {
+  const dialog = document.querySelector('#dialog');
+  dialog.innerHTML = '<h2>Promote your pawn</h2><div class="promotion-options">' + moves.map((move) =>
+    '<button type="button" aria-label="Promote to ' + ({ q: 'queen', r: 'rook', b: 'bishop', n: 'knight' })[move.promotion] +
+    '" data-promotion="' + move.promotion + '">' + pieceImage(move.promotion, move.color) + '</button>').join('') +
+    '</div>' + btn('Cancel', 'close-dialog', { className: 'quiet wide' });
+  dialog.querySelectorAll('[data-promotion]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const move = moves.find((option) => option.promotion === button.dataset.promotion);
+      dialog.close();
+      play(uci(move));
+    });
+  });
+  dialog.showModal();
+}
+
+function tapSquare(board, square, action, play) {
+  const choices = selected ? board.moves({ square: selected, verbose: true }).filter((move) => move.to === square) : [];
+  if (choices.length > 1) {
+    promotionDialog(choices, play);
+    return;
+  }
+  if (choices.length) {
+    play(uci(choices[0]));
+    return;
+  }
+  const piece = board.get(square);
+  selected = selected !== square && piece?.color === board.turn() ? square : null;
+  render('[data-action="' + action + '"][data-square="' + square + '"]');
+}
+
+function openReview(game) {
+  review = { game, ply: game.moves.length, flipped: false, variation: null, step: 0, mistakesOnly: false };
+  navigate('review');
+}
+
+function startReview() {
+  const view = review;
+  const game = view.game;
+  if (task?.kind === 'review') return;
+  if (game.review?.version !== REVIEW_VERSION) game.review = { version: REVIEW_VERSION, rows: [], complete: false };
+  if (game.review.complete) return;
+  const progress = game.review;
+  const human = game.color === 'w' ? 0 : 1;
+  void runTask('review', async (signal) => {
+    for (let ply = human + progress.rows.length * 2; ply < game.moves.length; ply += 2) {
+      const row = await analyzeMove(engine, game, ply, signal);
+      signal.throwIfAborted();
+      progress.rows.push(row);
+      persist();
+      // Update only the progress meter while the user is browsing the review.
+      const progressElement = root.querySelector('.review-progress');
+      if (progressElement) {
+        progressElement.querySelector('p').textContent = 'Analyzing your moves · ' + progress.rows.length + '/' +
+          Math.ceil((game.moves.length - human) / 2);
+        progressElement.querySelector('progress').value = progress.rows.length;
+      }
+    }
+    progress.precision = precision(progress.rows);
+    progress.complete = true;
+    const biggest = progress.rows.reduce((worst, row) => !worst || row.loss > worst.loss ? row : worst, null);
+    if (biggest?.loss >= 0.04 && view.ply === game.moves.length && !view.variation) view.ply = biggest.ply + 1;
+    persist();
+  });
+}
+
+function showPly(value) {
+  review.ply = value;
+  review.variation = null;
+  render();
+}
+
+function currentReviewRow() {
+  return review.variation || review.game.review?.rows.find((row) => row.ply + 1 === review.ply);
+}
+
+function openDrill(game, row) {
+  stopTask();
+  const key = game.id + ':' + row.ply;
+  const { attempts = 0 } = state.drills[key] || {};
+  drill = { game, row, key, status: null, move: null, attempts, revealed: false, hinting: false };
+  selected = null;
+  error = null;
+  navigate('drill');
+  window.scrollTo(0, 0);
+}
+
+function recordDrill(move, accepted) {
+  const current = drill;
+  current.attempts += 1;
+  current.move = accepted ? move : null;
+  current.status = accepted ? 'solved' : 'retry';
+  const mastered = Boolean(state.drills[current.key]?.mastered || (accepted && !current.revealed));
+  state.drills[current.key] = { attempts: current.attempts, mastered };
+  persist();
+}
+
+function tryDrillMove(move) {
+  selected = null;
+  error = null;
+  if (move === drill.row.bestUci || move === drill.row.playedUci) {
+    recordDrill(move, move === drill.row.bestUci);
+    render();
+    return;
+  }
+  const { row, game } = drill;
+  drill.status = 'checking';
+  void runTask('drill', async (signal) => {
+    try {
+      const result = await engine.search(positionCommand(game.moves, row.ply), { limit: 'depth 13', only: move }, signal);
+      signal.throwIfAborted();
+      const candidate = result.lines[0];
+      if (!candidate) throw new Error('Stockfish could not check that move. Try again.');
+      const good = winChance(row.bestScore) - winChance(candidate.score) < 0.025;
+      recordDrill(move, good);
+    } finally {
+      if (!signal.aborted && drill.status === 'checking') drill.status = null;
+    }
+  });
+}
+
+async function shareGame() {
+  const text = makePgn(review.game);
+  const filename = 'ChessIos-' + review.game.startedAt.slice(0, 10) + '.pgn';
+  if (native) {
+    native.postMessage({ action: 'share', filename, text });
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/x-chess-pgn' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2500);
+  announce('PGN exported');
+}
+
+function setElo(elo) {
+  state.settings.elo = limitElo(elo);
+  root.querySelector('#elo-entry').value = state.settings.elo;
+  root.querySelector('#elo-slider').value = state.settings.elo;
+  for (const preset of root.querySelectorAll('[data-elo]')) {
+    preset.setAttribute('aria-pressed', Number(preset.dataset.elo) === state.settings.elo);
+  }
+}
+
+const actions = {
+  play: () => navigate('play'),
+  history: () => navigate('history'),
+  train: () => navigate('train'),
+  'choose-side': ({ side }) => {
+    state.settings.side = side;
+    persist();
+    render('[data-side="' + side + '"]');
+  },
+  'elo-preset': ({ elo }) => { setElo(elo); persist(); },
+  start: () => {
+    setElo(root.querySelector('#elo-entry').value || state.settings.elo);
+    begin(state.settings);
+    window.scrollTo(0, 0);
+  },
+  'live-square': ({ square }) => {
+    if (live.turn() !== state.active.color) return;
+    if (task?.kind === 'hint') stopTask();
+    tapSquare(live, square, 'live-square', (move) => commitMove(move, true));
+  },
+  'retry-ai': () => { error = null; maybeAskOpponent(); },
+  hint: askHint,
+  'reveal-hint': () => { hint.revealed = true; render(); },
+  undo: takeBack,
+  resign: () => {
+    stopTask();
+    confirmAction('Resign this game?', 'The game will be recorded as a loss. You can review the moves you played.', 'confirm-resign', 'Resign');
+  },
+  'confirm-resign': () => { document.querySelector('#dialog').close(); ended({ winner: opposite(state.active.color), reason: 'Resignation' }); },
+  'close-dialog': () => { document.querySelector('#dialog').close(); maybeAskOpponent(); },
+  'open-review': ({ id }) => openReview(state.history.find((game) => game.id === id)),
+  rematch: () => {
+    if (state.active) confirmAction('Start a rematch?', 'This replaces your unfinished practice game.', 'confirm-rematch', 'Start rematch');
+    else actions['confirm-rematch']();
+  },
+  'confirm-rematch': () => begin({ side: review.game.color, elo: review.game.elo, assist: review.game.assist }),
+  analyze: startReview,
+  'pause-review': () => { stopTask(); render(); },
+  'review-ply': ({ ply }) => showPly(Number(ply)),
+  step: ({ ply }) => {
+    if (review.variation) { review.step = Number(ply); render(); }
+    else showPly(Number(ply));
+  },
+  flip: () => { review.flipped = !review.flipped; render(); },
+  variation: () => {
+    review.variation = review.variation ? null : currentReviewRow();
+    review.step = 0;
+    render();
+  },
+  'practice-row': () => openDrill(review.game, currentReviewRow()),
+  share: shareGame,
+  'open-drill': ({ key }) => {
+    const item = practiceQueue(state.history, state.drills).find((entry) => entry.key === key);
+    openDrill(item.game, item.row);
+  },
+  'next-drill': () => {
+    const item = practiceQueue(state.history, state.drills).find((entry) => !entry.mastered && entry.key !== drill?.key);
+    if (item) openDrill(item.game, item.row);
+    else navigate('train');
+  },
+  'drill-square': ({ square }) => {
+    if (drill.status === 'solved' || drill.status === 'checking') return;
+    tapSquare(boardAt(drill.game.moves, drill.row.ply), square, 'drill-square', tryDrillMove);
+  },
+  'drill-hint': () => { drill.hinting = true; render(); },
+  'drill-reveal': () => { drill.revealed = true; render(); },
+};
+
+root.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-action]');
+  if (target && !target.disabled) actions[target.dataset.action]?.(target.dataset);
+});
+root.addEventListener('input', (event) => {
+  if (event.target.id === 'elo-slider') setElo(event.target.value);
+});
+root.addEventListener('change', (event) => {
+  const { target } = event;
+  if (target.id === 'elo-entry' || target.id === 'elo-slider') {
+    setElo(target.value || state.settings.elo);
+    persist();
+  }
+  if (target.id === 'assist') {
+    state.settings.assist = target.checked;
+    persist();
+  }
+  if (target.id === 'mistakes-only') {
+    review.mistakesOnly = target.checked;
+    render('#mistakes-only');
+  }
+});
+root.addEventListener('cancel', () => setTimeout(maybeAskOpponent, 0), true);
+
+render();
+maybeAskOpponent();

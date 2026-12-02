@@ -1,0 +1,16 @@
+ChessIos
+
+Stockfish.js 18.0.0 is used as a separate Web Worker that communicates over UCI. The engine is Copyright (c) 2026 Chess.com, LLC and contributors, and
+licensed under GPL version 3. Stockfish is Copyright (c) T. Romstad, M. Costalba,
+J. Kiiski, G. Linscott and contributors. The JavaScript and WebAssembly engine
+payloads are distributed as published upstream.
+
+Matching engine source and build scripts:
+https://github.com/nmrugg/stockfish.js/tree/3f5d4d17bee569cbec41d5f6abed23717eb17c01
+https://github.com/nmrugg/stockfish.js/releases/tag/v18.0.0
+Upstream Stockfish source: https://github.com/official-stockfish/Stockfish
+GNU GPL version 3: Stockfish-GPL-3.0.txt
+
+Chess rules and PGN are handled by chess.js 1.4.0 by Jeff Hlywa and
+contributors, under the BSD 2-Clause License. See chess.js-LICENSE.txt.
+https://github.com/jhlywa/chess.js

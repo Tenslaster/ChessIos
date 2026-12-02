@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { Chess, boardAt, finish, gradeMove, makePgn, newGame, outcome, precision, practiceQueue, restore } from '../web/model.js';
+import { ChessEngine, chooseOpponentMove, parseInfo, playingStyle, positionCommand } from '../web/engine.js';
+import { analyzeMove, explanation } from '../web/review.js';
+
+const startingDate = new Date('2026-12-02T12:00:00Z');
+const fool = ['f2f3', 'e7e5', 'g2g4', 'd8h4'];
+
+test('standard moves, terminal results, and PGN round trip', () => {
+  const board = boardAt(fool);
+  assert.deepEqual(outcome(board), { winner: 'b', reason: 'Checkmate' });
+  assert.deepEqual(board.history(), ['f3', 'e5', 'g4', 'Qh4#']);
+  const game = finish({ ...newGame({ side: 'w', elo: 1487, assist: false }, startingDate), moves: fool }, outcome(board), startingDate);
+  const pgn = makePgn(game);
+  const imported = new Chess();
+  imported.loadPgn(pgn);
+  assert.equal(imported.fen(), board.fen());
+  assert.match(pgn, /\[BlackElo "1487"\]/);
+  assert.match(pgn, /0-1$/);
+});
+
+test('castling, en passant, promotion, and automatic draws', () => {
+  const castle = boardAt(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1c4', 'g8f6', 'e1g1']);
+  assert.equal(castle.get('f1').type, 'r');
+  const ep = boardAt(['e2e4', 'a7a6', 'e4e5', 'd7d5', 'e5d6']);
+  assert.equal(ep.get('d5'), undefined);
+  const promotion = new Chess('8/P6k/8/8/8/8/8/4K3 w - - 0 1');
+  promotion.move('a7a8n');
+  assert.equal(promotion.get('a8').type, 'n');
+  assert.equal(outcome(promotion).reason, 'Insufficient material');
+  const repetition = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];
+  assert.equal(outcome(boardAt([...repetition, ...repetition])).reason, 'Threefold repetition');
+  assert.equal(outcome(new Chess('7k/5Q2/6K1/8/8/8/8/8 b - - 0 1')).reason, 'Stalemate');
+  assert.equal(outcome(new Chess('7k/8/8/8/8/8/8/R3K3 w - - 100 51')).reason, 'Fifty-move rule');
+});
+
+test('precision excludes forced moves and mistake practice sorts unmastered positions', () => {
+  const best = { pv: ['d2d4'], score: { kind: 'cp', value: 75 } };
+  const played = { pv: ['f2f3'], score: { kind: 'cp', value: -180 } };
+  const excellent = gradeMove({ move: 'd2d4', best, played: best, forced: false });
+  const bad = gradeMove({ move: 'f2f3', best, played, forced: false });
+  const forced = gradeMove({ move: 'd2d4', best, played: best, forced: true });
+  assert.equal(excellent.accuracy, 100);
+  assert.equal(bad.label, 'Blunder');
+  assert.equal(forced.accuracy, null);
+  assert.equal(precision([excellent, forced]), 100);
+  const history = [{ id: 'game', review: { complete: true, rows: [{ ...bad, ply: 2 }, { ...bad, ply: 4 }] } }];
+  assert.deepEqual(practiceQueue(history, { 'game:2': { mastered: true } }).map((item) => item.row.ply), [4, 2]);
+});
+
+test('custom strength is preserved and UCI feedback excludes unconfirmed bounds', () => {
+  assert.equal(restore('{"settings":{"side":"b","elo":1743},"history":[]}').settings.elo, 1743);
+  assert.equal(restore('{"settings":{"elo":4000},"history":[]}').settings.elo, 3000);
+  assert.equal(playingStyle(1743).elo, 1743);
+  assert.equal(playingStyle(500).elo, undefined);
+  assert.equal(parseInfo('info depth 4 score cp 20 upperbound pv e2e4'), null);
+  assert.deepEqual(parseInfo('info depth 8 multipv 2 score mate -3 nodes 10 pv d2d4 d7d5'), {
+    depth: 8, rank: 2, score: { kind: 'mate', value: -3 }, pv: ['d2d4', 'd7d5'],
+  });
+  const choices = { move: 'e2e4', lines: [
+    { score: { kind: 'cp', value: 20 }, pv: ['e2e4'] },
+    { score: { kind: 'cp', value: 15 }, pv: ['d2d4'] },
+  ] };
+  assert.equal(chooseOpponentMove(choices, 400, () => 0.999), 'd2d4');
+  assert.equal(chooseOpponentMove(choices, 1800, () => 0.999), 'e2e4');
+});
+
+function childWorker() {
+  const stockfish = new URL('../node_modules/stockfish/src/stockfish-18-lite-single.js', import.meta.url);
+  const child = spawn(process.execPath, [stockfish.pathname], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const stdout = createInterface({ input: child.stdout });
+  const worker = { postMessage: (line) => child.stdin.write(line + '\n') };
+  child.on('error', () => worker.onerror?.());
+  child.stdin.on('error', () => worker.onerror?.());
+  stdout.on('line', (line) => worker.onmessage?.({ data: line }));
+  return { worker, release: () => { stdout.close(); child.kill(); } };
+}
+
+test('bundled Stockfish plays at custom strength and identifies a missed defense', async (t) => {
+  const engine = new ChessEngine(childWorker);
+  t.after(() => engine.close());
+  const game = { moves: fool };
+  const opening = await engine.search(positionCommand([]), playingStyle(1687));
+  assert.doesNotThrow(() => new Chess().move(opening.move));
+  const mistake = await analyzeMove(engine, game, 2);
+  assert.equal(mistake.playedSan, 'g4');
+  assert.equal(mistake.playedScore.kind, 'mate');
+  assert.equal(mistake.playedLine[1], 'Qh4#');
+  assert.notEqual(mistake.bestUci, mistake.playedUci);
+  assert.match(explanation(mistake), /forced mate/);
+});
+
+test('a canceled engine search can be restarted', async (t) => {
+  const engine = new ChessEngine(childWorker);
+  t.after(() => engine.close());
+  const abort = new AbortController();
+  const pending = engine.search('startpos', { limit: 'depth 30' }, abort.signal);
+  setTimeout(() => abort.abort(), 300);
+  await assert.rejects(pending, { name: 'AbortError' });
+  const { move } = await engine.search('startpos', { limit: 'depth 4' });
+  assert.doesNotThrow(() => new Chess().move(move));
+});
