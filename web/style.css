@@ -169,6 +169,8 @@ main > .feedback { margin-bottom: 12px; }
 
 .review-top, .review-board-heading { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
 .review-top { margin: -6px 0 7px; }
+.review-board { scroll-margin-top: 12px; }
+.variation-step { display: block; margin-top: 4px; color: #f0e6fc; font-variant-numeric: tabular-nums; }
 .review-board-heading { color: var(--muted); min-height: 35px; font-size: .82rem; }
 .playback { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin: 7px 0; }
 .evaluated-board { display: grid; align-items: stretch; grid-template-columns: clamp(16px, 5vw, 24px) minmax(0, 1fr); gap: 6px; }

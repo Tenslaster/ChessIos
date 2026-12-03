@@ -150,7 +150,7 @@ function layout(body) {
     '</div></nav></div>';
 }
 
-function render(focus) {
+function render(focus, motionFrom = renderedBoard) {
   const pages = { play: state.active ? gameScreen : setupScreen, history: historyScreen, review: reviewScreen, train: trainScreen, drill: drillScreen, settings: settingsScreen,
     puzzles: renderPuzzleList, puzzle: renderPuzzle, study: renderStudy };
   const oldShare = root.querySelector('.eval-fill')?.style.height;
@@ -164,7 +164,7 @@ function render(focus) {
   root.className = 'theme-' + state.preferences.theme +
     (state.preferences.pieceContrast ? ' piece-contrast' : '') + (state.preferences.strongMoveMarkers ? ' strong-markers' : '');
   page.innerHTML = layout(pages[screen]());
-  const transition = adjacentMove(renderedBoard, boardView);
+  const transition = adjacentMove(motionFrom, boardView);
   const samePosition = boardView && renderedBoard?.id === boardView.id &&
     renderedBoard.color === boardView.color && renderedBoard.moves.join(' ') === boardView.moves.join(' ');
   if (transition) movement = { ...transition, started: performance.now() };
@@ -281,7 +281,7 @@ function settingsScreen() {
     '<label class="button file-button">Import backup<input type="file" id="backup-file" accept=".json,application/json"></label></div>' +
     btn('Clear saved data', 'clear-data', { className: 'quiet' }) +
     '</section><section class="panel settings-card"><h2>About ChessIos</h2><p class="muted small">Offline chess against Stockfish. Version ' +
-    escape(window.chessIosBuildVersion || '1.2.1') + '.</p>' +
+    escape(window.chessIosBuildVersion || '1.2.2') + '.</p>' +
     '<div class="actions">' + btn('Privacy policy', 'privacy') + btn('Licenses', 'licenses') + '</div></section></div>';
 }
 
@@ -470,12 +470,16 @@ function historyScreen() {
     }).join('') : '<p class="empty">No completed games match this view.</p>') + '</section>';
 }
 
+function reviewSequence(row, line) {
+  return line === 'played' ? row.playedLine : row.bestPv?.length ? row.bestPv : row.bestLine;
+}
+
 function reviewScreen() {
   const { game, ply, flipped, variation, line, step, mistakesOnly } = review;
   const moves = game.moves.slice(0, variation ? variation.ply : ply);
   const board = boardAt(moves);
   let last = board.history({ verbose: true }).at(-1);
-  const sequence = variation && (line === 'played' ? variation.playedLine : variation.bestPv);
+  const sequence = variation && reviewSequence(variation, line);
   if (sequence) {
     for (const move of sequence.slice(0, step)) {
       last = board.move(move);
@@ -498,13 +502,17 @@ function reviewScreen() {
   const playbackPosition = variation ? step : ply;
   const lesson = selectedRow ? reviewLesson(selectedRow, game, variation && line) : '';
   const display = state.preferences.showEvaluation && evaluationDisplay(positionEvaluation(board, review, moves), orientation);
+  const heading = variation
+    ? '<span>' + (line === 'played' ? 'Played continuation' : 'Engine variation') + '</span><small class="variation-step">' +
+      (step ? escape(last.san) + ' · ' + step + ' / ' + sequence.length : 'Before the move') + '</small>'
+    : ply ? 'Move ' + Math.ceil(ply / 2) + ' · ' + (ply % 2 ? 'White' : 'Black') : 'Starting position';
 
   return '<div class="review-top">' + btn(icon('back') + ' History', 'history', { className: 'quiet compact' }) +
     '<div class="actions">' + btn(game.favorite ? '★ Favorite' : '☆ Favorite', 'favorite',
       { className: 'compact', attrs: 'aria-pressed="' + Boolean(game.favorite) + '"' }) +
     btn('Rematch', 'rematch', { className: 'compact' }) + btn(icon('share') + ' PGN', 'share', { className: 'compact' }) + '</div></div>' +
-    '<div class="game-layout"><section class="board-panel review-board"><div class="review-board-heading"><span>' +
-    (variation ? (line === 'played' ? 'Played continuation' : 'Engine variation') : ply ? 'Move ' + Math.ceil(ply / 2) + ' · ' + (ply % 2 ? 'White' : 'Black') : 'Starting position') + '</span>' +
+    '<div class="game-layout"><section class="board-panel review-board"><div class="review-board-heading">' +
+    '<div id="review-board-position" tabindex="-1">' + heading + '</div>' +
     btn(icon('flip'), 'flip', { className: 'quiet compact', attrs: 'aria-label="Flip board"' }) + '</div>' +
     (display ? '<div class="evaluated-board"><div class="eval-track" data-top="' + display.top + '" aria-hidden="true">' +
       '<span class="eval-fill" style="height:' + display.topShare + '%"></span></div>' : '') +
@@ -1254,6 +1262,26 @@ function currentReviewRow() {
   return review.variation || review.game.review?.rows.find((row) => row.ply + 1 === review.ply);
 }
 
+function showReviewLine(line) {
+  const row = currentReviewRow();
+  if (!row || !reviewSequence(row, line).length) return;
+  stopReplay();
+  const closing = review.variation && review.line === line;
+  review.variation = closing ? null : row;
+  review.line = line;
+  review.step = closing ? 0 : 1;
+
+  // Animate from the shared position before the game move, which may differ from the board on screen.
+  const { game, flipped } = review;
+  const beforeMove = {
+    id: game.id,
+    color: flipped ? opposite(game.color) : game.color,
+    moves: game.moves.slice(0, row.ply),
+  };
+  render('#review-board-position', closing ? undefined : beforeMove);
+  page.querySelector('.review-board').scrollIntoView({ block: 'start' });
+}
+
 function openDrill(game, row) {
   stopTask();
   const key = game.id + ':' + row.ply;
@@ -1448,13 +1476,7 @@ const actions = {
   'history-search': () => render('#history-search'),
   favorite: () => { review.game.favorite = !review.game.favorite; persist(); render(); },
   flip: () => { review.flipped = !review.flipped; render(); },
-  variation: ({ line }) => {
-    stopReplay();
-    review.variation = review.variation && review.line === line ? null : currentReviewRow();
-    review.line = line;
-    review.step = 0;
-    render();
-  },
+  variation: ({ line }) => showReviewLine(line),
   'practice-row': () => openDrill(review.game, currentReviewRow()),
   share: shareGame,
   'open-drill': ({ key }) => {
