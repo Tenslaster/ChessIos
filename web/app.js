@@ -1,16 +1,19 @@
 import {
   Chess, MAX_ELO, MIN_ELO, REVIEW_VERSION, boardAt, colorName, finish, limitElo, makePgn, newGame,
-  initialState, opposite, outcome, practiceQueue, precision, restore, resultLabel, uci, winChance,
+  initialState, opposite, outcome, practiceQueue, precision, restore, resultLabel, sanLine, uci, winChance,
 } from './model.js';
 import { ChessEngine, chooseOpponentMove, playingStyle, positionCommand } from './engine.js';
 import { drawBoard, pieceImage } from './board.js';
 import { analyzeMove, evaluationFromPlayer, explanation } from './review.js';
 import { evaluationDisplay, positionEvaluation, whiteEvaluation } from './evaluation.js';
 import { adjacentMove, playMotion } from './motion.js';
-import { HINT_MODES, OPENINGS, THEMES, TIME_CONTROLS, canTakeBack, clockText, firstPlayerPly,
+import { ANIMATION_SPEEDS, HINT_MODES, OPENINGS, OPPONENT_DELAYS, QUICK_GAMES, REVIEW_SPEEDS, THEMES, TIME_CONTROLS, canTakeBack, clockText, firstPlayerPly,
   playerMoveCount, preferences, remainingTime, trainingSettings } from './options.js';
 import { hintIdeas } from './coach.js';
 import { createBackup, MAX_BACKUP_BYTES, mergeBackup } from './backup.js';
+import { PUZZLES, calendarDay, dailyPuzzle, puzzleBoard, puzzleById, puzzleDefense, puzzleSolutions } from './puzzles.js';
+import { EMPTY_STUDY, parseStudy, studyBoard, studySharePgn } from './study.js';
+import { puzzleListScreen, puzzleScreen, studyScreen } from './activities.js';
 
 const root = document.querySelector('#app');
 const storageKey = 'chessios.v1';
@@ -43,6 +46,16 @@ let foreground = true;
 let expandedSetup = false;
 let resultFilter = 'all';
 let practiceFilter = 'all';
+let puzzleFilters = { topic: 'all', length: 'all', progress: 'all' };
+let puzzleSession;
+let studyInput = '';
+let bookmarkName = '';
+let studyAnalysis;
+let studyFeedback = '';
+let reviewReplay;
+let audio;
+let noteSave;
+let historyFilters = { color: 'all', clock: 'all', favorite: false, sort: 'recent', text: '' };
 
 try {
   if (state.active) live = boardAt(state.active.moves);
@@ -51,6 +64,8 @@ try {
 }
 
 function persist() {
+  clearTimeout(noteSave);
+  noteSave = null;
   try {
     const snapshot = clockSession
       ? { ...state, active: { ...state.active, clock: { ...state.active.clock,
@@ -93,6 +108,7 @@ const icons = {
   undo: '<path d="M3 13h11a5 5 0 0 1 0 10M3 13l5-5m-5 5 5 5" transform="translate(0 -3)"/>',
   flag: '<path d="M5 21V4m0 1c4-4 9 4 14 0v9c-5 4-10-4-14 0"/>',
   share: '<path d="M12 15V3m-4 4 4-4 4 4m3 5v8H5v-8"/>',
+  study: '<path d="M3 4h6a3 3 0 0 1 3 3v14a3 3 0 0 0-3-3H3zm18 0h-6a3 3 0 0 0-3 3v14a3 3 0 0 1 3-3h6z"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M9 3l-1 3-3 1-2 3 2 2-1 3 2 3 3-1 3 3 3-2 3 1 2-3-1-3 2-2-2-3-3-1-1-3z"/>',
   flip: '<path d="M4 7h15m-4-4 4 4-4 4m5 6H5m4 4-4-4 4-4"/>',
 };
@@ -101,22 +117,23 @@ const openingPreview = new Chess();
 for (const move of ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5']) openingPreview.move(move);
 
 function boardOptions(board, color, extra = {}) {
-  return { color, inCheck: board.isCheck(), muted: !state.preferences.coordinates, ...extra };
+  return { color, inCheck: state.preferences.checkHighlight && board.isCheck(),
+    muted: !state.preferences.coordinates, ...extra };
 }
 
 function displayBoard(board, id, moves, options) {
   boardView = { id, board, moves: [...moves], color: options.color, last: options.last };
-  return drawBoard(board, options);
+  return drawBoard(board, { ...options, showLast: state.preferences.lastMoveHighlight });
 }
 
 function activeTab() {
   if (screen === 'review') return 'history';
-  if (screen === 'drill') return 'train';
+  if (['drill', 'puzzle', 'puzzles'].includes(screen)) return 'train';
   return screen;
 }
 
 function layout(body) {
-  const tabs = [['play', 'Play'], ['history', 'History'], ['train', 'Practice'], ['settings', 'Settings']];
+  const tabs = [['play', 'Play'], ['history', 'History'], ['train', 'Practice'], ['study', 'Study'], ['settings', 'Settings']];
   return '<div class="shell"><header class="topbar"><div class="topbar-inner"><button type="button" class="brand" data-action="play" aria-label="ChessIos home">' +
     '<span class="brand-mark">♞</span><span>Chess<span class="brand-accent">Ios</span></span></button>' +
     '<span class="offline"><span></span>On-device AI</span></div></header><main id="content">' +
@@ -129,11 +146,13 @@ function layout(body) {
 }
 
 function render(focus) {
-  const pages = { play: state.active ? gameScreen : setupScreen, history: historyScreen, review: reviewScreen, train: trainScreen, drill: drillScreen, settings: settingsScreen };
+  const pages = { play: state.active ? gameScreen : setupScreen, history: historyScreen, review: reviewScreen, train: trainScreen, drill: drillScreen, settings: settingsScreen,
+    puzzles: renderPuzzleList, puzzle: renderPuzzle, study: renderStudy };
   const oldShare = root.querySelector('.eval-fill')?.style.height;
   const oldTop = root.querySelector('.eval-track')?.dataset.top;
   boardView = null;
-  root.className = 'theme-' + state.preferences.theme;
+  root.className = 'theme-' + state.preferences.theme +
+    (state.preferences.pieceContrast ? ' piece-contrast' : '') + (state.preferences.strongMoveMarkers ? ' strong-markers' : '');
   root.innerHTML = layout(pages[screen]());
   const transition = adjacentMove(renderedBoard, boardView);
   const samePosition = boardView && renderedBoard?.id === boardView.id &&
@@ -141,7 +160,7 @@ function render(focus) {
   if (transition) movement = { ...transition, started: performance.now() };
   else if (!samePosition) movement = null;
   renderedBoard = boardView;
-  if (movement && state.preferences.animation) playMotion(root.querySelector('.board'), movement);
+  if (movement && state.preferences.animation) playMotion(root.querySelector('.board'), { ...movement, duration: state.preferences.animationSpeed });
   refreshEvaluation(oldTop, oldShare);
   syncClock();
   if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
@@ -181,6 +200,7 @@ function numberField(label, id, value, min, max) {
 
 function gameOptions(settings) {
   return '<div class="option-grid game-options">' +
+    selectField('Quick setup', 'quickGame', { custom: 'Custom setup', ...QUICK_GAMES }, 'custom', 'quick') +
     selectField('Time control', 'timeControl', TIME_CONTROLS, settings.timeControl, 'game') +
     selectField('Opening', 'opening', OPENINGS, settings.opening, 'game') +
     (settings.timeControl === 'custom' ? numberField('Minutes per side', 'minutes', settings.minutes, 1, 90) +
@@ -200,17 +220,31 @@ function settingsScreen() {
     '<div class="theme-preview">' + drawBoard(openingPreview, { muted: !config.coordinates, preview: true }) + '</div>' +
     toggleField('Coordinates', 'coordinates', config.coordinates, 'preferences') +
     toggleField('Piece animations', 'animation', config.animation, 'preferences') +
+    selectField('Animation speed', 'animationSpeed', ANIMATION_SPEEDS, config.animationSpeed, 'preferences') +
+    toggleField('Highlight the last move', 'lastMoveHighlight', config.lastMoveHighlight, 'preferences') +
+    toggleField('Highlight kings in check', 'checkHighlight', config.checkHighlight, 'preferences') +
+    toggleField('Larger legal-move markers', 'strongMoveMarkers', config.strongMoveMarkers, 'preferences') +
+    toggleField('High-contrast pieces', 'pieceContrast', config.pieceContrast, 'preferences') + '</section>' +
+    '<section class="panel settings-card"><h2>Play</h2>' +
+    selectField('Untimed opponent reply pace', 'opponentDelay', OPPONENT_DELAYS, config.opponentDelay, 'preferences') +
+    toggleField('Promote to queen automatically', 'autoQueen', config.autoQueen, 'preferences', 'Applies only to games against the AI.') +
+    toggleField('Show move list during play', 'showMoveList', config.showMoveList, 'preferences') +
+    toggleField('Confirm resignation', 'confirmResign', config.confirmResign, 'preferences') +
+    toggleField('Play move sounds', 'moveSounds', config.moveSounds, 'preferences') +
     (native ? toggleField('Move haptics', 'haptics', config.haptics, 'preferences') : '') + '</section>' +
     '<section class="panel settings-card"><h2>Coaching</h2><div class="option-grid">' +
     selectField('Hint choices', 'hintMode', HINT_MODES, config.hintMode, 'preferences') +
     selectField('New review depth', 'reviewDepth', {13: 'Standard', 15: 'Deep'}, config.reviewDepth, 'preferences') +
-    '</div>' + toggleField('Review completed games automatically', 'autoReview', config.autoReview, 'preferences') + '</section>' +
+    selectField('Autoplay speed', 'replaySpeed', REVIEW_SPEEDS, config.replaySpeed, 'preferences') +
+    '</div>' + toggleField('Review completed games automatically', 'autoReview', config.autoReview, 'preferences') +
+    toggleField('Show evaluation bar', 'showEvaluation', config.showEvaluation, 'preferences') +
+    toggleField('Show winning-chance losses', 'showPrecisionLoss', config.showPrecisionLoss, 'preferences') + '</section>' +
     '<section class="panel settings-card"><h2>Saved data</h2><p class="muted small">Keep a backup of your games, progress, and settings in Files.</p>' +
     '<div class="actions">' + btn(icon('share') + ' Export backup', 'export-backup') +
     '<label class="button file-button">Import backup<input type="file" id="backup-file" accept=".json,application/json"></label></div>' +
     btn('Clear saved data', 'clear-data', { className: 'quiet' }) +
     '</section><section class="panel settings-card"><h2>About ChessIos</h2><p class="muted small">Offline chess against Stockfish. Version ' +
-    escape(window.chessIosBuildVersion || '1.1.0') + '.</p>' +
+    escape(window.chessIosBuildVersion || '1.2.0') + '.</p>' +
     '<div class="actions">' + btn('Privacy policy', 'privacy') + btn('Licenses', 'licenses') + '</div></section></div>';
 }
 
@@ -267,15 +301,19 @@ function gameScreen() {
     : hint.ideas.map(({ move }) => move.slice(0, 2)));
   const message = error || (game.paused ? 'Clock paused' : task?.kind === 'ai' || !human ? 'Stockfish is thinking…' :
     task?.kind === 'hint' ? 'Finding coaching ideas…' : live.isCheck() ? 'You’re in check' : 'Your move');
-  const player = (color, bot) => '<div class="player' + (bot ? '' : ' self') + '"><span class="avatar ' +
+  const orientation = game.flipped ? opposite(game.color) : game.color;
+  const player = (color, bottom = false) => {
+    const bot = color !== game.color;
+    return '<div class="player' + (bottom ? ' self' : '') + '"><span class="avatar ' +
     (bot ? 'ai">♞' : 'user">' + pieceImage('k', color)) + '</span><div><strong>' + (bot ? 'Stockfish' : 'You') +
     '</strong><small>' + (bot ? fontNumber(game.elo) + ' Elo · ' : '') + colorName(color) + '</small></div>' +
     clockBadge(game, color, bot ? 'Stockfish' : 'Your') + (live.turn() === color && !game.paused ?
       '<span class="turn-light" aria-label="' + (bot ? 'Stockfish' : 'You') + ' to move"></span>' : '') + '</div>';
-  return '<div class="game-layout"><section class="board-panel">' + player(opposite(game.color), true) +
-    displayBoard(live, game.id, game.moves, boardOptions(live, game.color, {
+  };
+  return '<div class="game-layout"><section class="board-panel">' + player(opposite(orientation)) +
+    displayBoard(live, game.id, game.moves, boardOptions(live, orientation, {
       action: 'live-square', selected, legal, last, hintSquares, disabled: game.paused,
-    })) + player(game.color, false) + '</section>' +
+    })) + player(orientation, true) + '</section>' +
     '<section class="panel game-details"><h1>' + (game.openingPly ? OPENINGS[game.opening].name : 'Practice game') + '</h1>' +
     '<p class="game-message ' + (error ? 'warning' : '') + '" role="status">' + escape(message) + '</p>' + hintPanel(hint) +
     (error && !human ? btn('Retry engine', 'retry-ai', { className: 'primary' }) : '') +
@@ -283,8 +321,9 @@ function gameScreen() {
       { disabled: !human || Boolean(task) || game.paused }) : '') +
     (canTakeBack(game) ? btn(icon('undo') + ' Take back', 'undo', { disabled: playerMoveCount(game) === 0 }) : '') +
     (game.clock ? btn(game.paused ? 'Resume clock' : 'Pause clock', 'pause-clock') : '') +
-    btn(icon('flag') + ' Resign', 'resign', { className: 'quiet' }) + '</div>' +
-    '<h2 class="moves-title">Moves</h2>' + movesTable(live.history(), null) + '</section></div>';
+    btn(icon('flip') + ' Flip board', 'live-flip') + btn(icon('flag') + ' Resign', 'resign', { className: 'quiet' }) + '</div>' +
+    (state.preferences.showMoveList ? '<h2 class="moves-title">Moves</h2>' + movesTable(live.history(), null) : '') +
+    '</section></div>';
 }
 
 function movesTable(moves, selectedPly) {
@@ -304,26 +343,49 @@ function movesTable(moves, selectedPly) {
 }
 
 function historyScreen() {
-  const history = state.history.filter((game) => resultFilter === 'all' || resultLabel(game).toLowerCase() === resultFilter);
+  const filters = historyFilters;
+  const search = filters.text.trim().toLowerCase();
+  const history = state.history.filter((game) =>
+    (resultFilter === 'all' || resultLabel(game).toLowerCase() === resultFilter) &&
+    (filters.color === 'all' || game.color === filters.color) &&
+    (filters.clock === 'all' || Boolean(game.clock) === (filters.clock === 'timed')) &&
+    (!filters.favorite || game.favorite) &&
+    (!search || [game.elo, OPENINGS[game.opening]?.name, game.note, game.result.reason, date(game.endedAt)]
+      .some((value) => String(value ?? '').toLowerCase().includes(search))));
   const reviewed = history.filter((game) => game.review?.complete && Number.isFinite(game.review.precision));
   const recent = reviewed.slice(0, 10).reverse();
-  const wins = history.filter((game) => resultLabel(game) === 'Win').length;
+  const wins = history.filter((game) => resultLabel(game) === 'Win');
   const average = recent.length ? recent.reduce((sum, game) => sum + game.review.precision, 0) / recent.length : null;
+  const byDate = (a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt);
+  const order = {
+    recent: byDate,
+    oldest: (a, b) => byDate(b, a),
+    elo: (a, b) => b.elo - a.elo || byDate(a, b),
+    precision: (a, b) => (b.review?.precision ?? -1) - (a.review?.precision ?? -1) || byDate(a, b),
+  };
+  const sorted = [...history].sort(order[filters.sort]);
   const trend = recent.length ? '<div class="chart" role="img" aria-label="Precision in the latest ' + recent.length +
     ' reviewed games, oldest to newest: ' + recent.map((game) => percent(game.review.precision)).join(', ') + '">' +
     recent.map((game) => '<div title="' + percent(game.review.precision, 1) + '" style="--score:' + Math.round(game.review.precision) + '%"></div>').join('') +
     '</div>' : '<p class="muted small">Review a completed game to see your precision trend.</p>';
-  return '<div class="page-heading"><h1>Game history</h1>' +
-    selectField('Show', 'resultFilter', {all: 'All results', win: 'Wins', loss: 'Losses', draw: 'Draws'}, resultFilter, 'filter') + '</div>' +
+  return '<div class="page-heading"><h1>Game history</h1></div>' +
+    '<section class="panel history-controls"><div class="actions"><label class="option-field"><strong>Search games</strong>' +
+    '<input id="history-search" type="search" placeholder="Opening, Elo, or note" value="' + escape(filters.text) +
+    '"></label>' + btn('Find', 'history-search') + '</div><div class="option-grid">' +
+    selectField('Result', 'resultFilter', {all: 'All results', win: 'Wins', loss: 'Losses', draw: 'Draws'}, resultFilter, 'filter') +
+    selectField('Side', 'historyColor', {all: 'Either side', w: 'White', b: 'Black'}, filters.color, 'filter') +
+    selectField('Clock', 'historyClock', {all: 'Any clock', timed: 'Timed', untimed: 'Untimed'}, filters.clock, 'filter') +
+    selectField('Sort', 'historySort', {recent: 'Newest first', oldest: 'Oldest first', elo: 'Strongest AI', precision: 'Highest precision'}, filters.sort, 'filter') +
+    '</div>' + toggleField('Favorites only', 'historyFavorite', filters.favorite, 'filter') + '</section>' +
     '<div class="summary-grid"><div class="panel stat"><span>Games</span><strong>' + history.length + '</strong></div>' +
-    '<div class="panel stat"><span>Wins</span><strong>' + wins + '</strong></div>' +
+    '<div class="panel stat"><span>Win rate</span><strong>' + percent(history.length ? wins.length / history.length * 100 : null) + '</strong></div>' +
     '<div class="panel stat"><span>Recent precision</span><strong>' + percent(average) + '</strong></div></div>' +
     '<section class="panel trend"><div class="section-heading"><div><h2>Precision trend</h2><p>Last ' + (recent.length || 10) + ' reviewed games</p></div></div>' +
     trend + '</section><section class="panel list"><h2>Completed games</h2>' +
-    (history.length ? history.map((game) => {
+    (sorted.length ? sorted.map((game) => {
       const result = resultLabel(game);
       return '<button type="button" class="list-row" data-action="open-review" data-id="' + escape(game.id) + '">' +
-        '<span class="list-main"><strong>AI ' + fontNumber(game.elo) + ' · ' + colorName(game.color) + '</strong><small>' +
+        '<span class="list-main"><strong>' + (game.favorite ? '★ ' : '') + 'AI ' + fontNumber(game.elo) + ' · ' + colorName(game.color) + '</strong><small>' +
         escape(date(game.endedAt)) + ' · ' + gameLength(game) + ' moves' +
         (game.openingPly ? ' · ' + OPENINGS[game.opening].name : '') + '</small></span><span class="list-end">' +
         badge(result, result.toLowerCase()) + '<small>' +
@@ -348,31 +410,40 @@ function reviewScreen() {
   const rows = reviewData?.rows || [];
   const total = playerMoveCount(game);
   const selectedRow = variation || rows.find((row) => row.ply + 1 === ply);
-  const displayed = mistakesOnly ? rows.filter((row) => row.loss >= 0.04) : rows;
+  const displayed = rows.filter((row) => (!mistakesOnly || row.loss >= 0.04) &&
+    (review.gradeFilter === 'all' || row.label === review.gradeFilter));
+  const hasMistakes = rows.some((row) => row.loss >= 0.04);
+  const grades = { all: 'All grades', Best: 'Best', Excellent: 'Excellent', Good: 'Good',
+    Inaccuracy: 'Inaccuracies', Mistake: 'Mistakes', Blunder: 'Blunders', Forced: 'Forced' };
   const busy = task?.kind === 'review';
   const result = resultLabel(game);
   const playbackMax = sequence ? sequence.length : game.moves.length;
   const playbackPosition = variation ? step : ply;
   const lesson = selectedRow ? reviewLesson(selectedRow, game, variation && line) : '';
-  const display = evaluationDisplay(positionEvaluation(board, review, moves), orientation);
+  const display = state.preferences.showEvaluation && evaluationDisplay(positionEvaluation(board, review, moves), orientation);
 
   return '<div class="review-top">' + btn(icon('back') + ' History', 'history', { className: 'quiet compact' }) +
-    '<div class="actions">' + btn('Rematch', 'rematch', { className: 'compact' }) +
-    btn(icon('share') + ' PGN', 'share', { className: 'compact' }) + '</div></div>' +
+    '<div class="actions">' + btn(game.favorite ? '★ Favorite' : '☆ Favorite', 'favorite',
+      { className: 'compact', attrs: 'aria-pressed="' + Boolean(game.favorite) + '"' }) +
+    btn('Rematch', 'rematch', { className: 'compact' }) + btn(icon('share') + ' PGN', 'share', { className: 'compact' }) + '</div></div>' +
     '<div class="game-layout"><section class="board-panel review-board"><div class="review-board-heading"><span>' +
     (variation ? (line === 'played' ? 'Played continuation' : 'Engine variation') : ply ? 'Move ' + Math.ceil(ply / 2) + ' · ' + (ply % 2 ? 'White' : 'Black') : 'Starting position') + '</span>' +
     btn(icon('flip'), 'flip', { className: 'quiet compact', attrs: 'aria-label="Flip board"' }) + '</div>' +
-    '<div class="evaluated-board"><div class="eval-track" data-top="' + display.top + '" aria-hidden="true">' +
-    '<span class="eval-fill" style="height:' + display.topShare + '%"></span></div>' +
+    (display ? '<div class="evaluated-board"><div class="eval-track" data-top="' + display.top + '" aria-hidden="true">' +
+      '<span class="eval-fill" style="height:' + display.topShare + '%"></span></div>' : '') +
     displayBoard(board, game.id, moves, boardOptions(board, orientation, { last })) +
-    '</div><div class="eval-caption"><span>Position evaluation</span><strong>' + display.caption + '</strong></div>' +
+    (display ? '</div><div class="eval-caption"><span>Position evaluation</span><strong>' + display.caption + '</strong></div>' : '') +
     '<div class="playback" aria-label="Replay controls">' +
     [['first', 'First position', 0], ['left', 'Previous position', playbackPosition - 1],
      ['right', 'Next position', playbackPosition + 1], ['last', 'Last position', playbackMax]]
       .map(([symbol, label, value]) => btn(icon(symbol), 'step', {
         className: 'compact', attrs: 'aria-label="' + label + '" data-ply="' + value + '"',
         disabled: value === playbackPosition || value < 0 || value > playbackMax,
-      })).join('') + '</div>' + movesTable(boardAt(game.moves).history(), ply) + '</section>' +
+      })).join('') + '</div><div class="actions review-actions">' +
+    btn(reviewReplay ? 'Pause replay' : 'Autoplay', 'autoplay', { disabled: playbackMax === 0, className: 'compact' }) +
+    btn('Biggest mistake', 'worst-move', { disabled: !hasMistakes, className: 'compact' }) +
+    btn('Next mistake', 'next-mistake', { disabled: !hasMistakes, className: 'compact' }) +
+    '</div>' + movesTable(boardAt(game.moves).history(), ply) + '</section>' +
     '<section class="panel review-details"><div class="section-heading"><div><h1>Game review</h1><p>' +
     colorName(game.color) + ' · AI ' + fontNumber(game.elo) + ' · ' + escape(game.result.reason) + '</p></div>' +
     badge(result, result.toLowerCase()) + '</div>' +
@@ -385,18 +456,22 @@ function reviewScreen() {
       !reviewData?.complete && total ? btn(rows.length ? 'Continue analysis' : 'Analyze game', 'analyze', { className: 'primary wide' }) : '') +
     (error ? '<p class="feedback warning" role="alert">' + escape(error) + '</p>' : '') + lesson +
     (rows.length ? '<div class="section-heading review-filter"><h2>Your moves</h2><label><input type="checkbox" id="mistakes-only" ' +
-      (mistakesOnly ? 'checked' : '') + '> Mistakes only</label></div><div class="review-rows">' +
+      (mistakesOnly ? 'checked' : '') + '> Mistakes only</label></div>' +
+      selectField('Move grade', 'reviewGrade', grades, review.gradeFilter, 'review') + '<div class="review-rows">' +
       (displayed.length ? displayed.map((row) =>
         '<button type="button" class="analysis-row ' + (selectedRow?.ply === row.ply ? 'current' : '') +
         '" data-action="review-ply" data-ply="' + (row.ply + 1) + '">' +
         '<span><strong>' + (Math.floor(row.ply / 2) + 1) + (row.ply % 2 ? '… ' : '. ') + escape(row.playedSan) +
         '</strong><small>' + (row.playedUci !== row.bestUci ? 'Better line: ' + escape(row.bestSan) : 'Engine choice') +
-        '</small></span>' + badge(row.label, row.label.toLowerCase()) + '<span class="loss">' +
-        (row.loss ? '−' + Math.round(row.loss * 100) + ' pp' : '—') + '</span></button>').join('') :
-        '<p class="muted small">No mistakes in the moves reviewed so far.</p>') + '</div>' +
+        '</small></span>' + badge(row.label, row.label.toLowerCase()) + (state.preferences.showPrecisionLoss ?
+        '<span class="loss">' + (row.loss ? '−' + Math.round(row.loss * 100) + ' pp' : '—') + '</span>' : '') +
+        '</button>').join('') :
+        '<p class="muted small">No moves match these filters.</p>') + '</div>' +
       '<details class="scoring"><summary>How precision is calculated</summary><p>Stockfish compares each move with its top choice ' +
       'at the same search depth. Precision averages how much winning chance your moves preserved. ' +
-      'Forced moves are excluded. A loss in winning chance is shown in percentage points (pp).</p></details>' : '') + '</section></div>';
+      'Forced moves are excluded. A loss in winning chance is shown in percentage points (pp).</p></details>' : '') +
+    '<label class="option-field game-notes"><strong>Game notes</strong><textarea id="game-note" maxlength="1500" rows="3">' +
+    escape(game.note || '') + '</textarea></label></section></div>';
 }
 
 function reviewLesson(row, game, currentLine) {
@@ -415,7 +490,7 @@ function reviewLesson(row, game, currentLine) {
   return '<div class="lesson"><div class="lesson-heading"><strong>' +
     escape(row.playedSan) + '</strong>' + badge(row.label, row.label.toLowerCase()) + '</div>' +
     '<p>' + escape(explanation(row, game)) + '</p>' +
-    (row.loss >= 0.04 ? '<p class="lesson-loss">Estimated winning chance lost <strong>' +
+    (row.loss >= 0.04 && state.preferences.showPrecisionLoss ? '<p class="lesson-loss">Estimated winning chance lost <strong>' +
       Math.round(row.loss * 100) + ' percentage points</strong></p>' : '') +
     '<div class="review-lines">' + lines.map(lineCard).join('') + '</div>' +
     (row.loss >= 0.04 ? btn('Practice this position', 'practice-row', { className: 'quiet compact' }) : '') + '</div>';
@@ -429,7 +504,7 @@ function stopEvaluation() {
 }
 
 function refreshEvaluation(oldTop, oldShare) {
-  if (screen !== 'review') {
+  if (screen !== 'review' || !state.preferences.showEvaluation) {
     stopEvaluation();
     return;
   }
@@ -479,7 +554,11 @@ function trainScreen() {
     (Math.floor(item.row.ply / 2) + 1) + ' · AI ' + fontNumber(item.game.elo) + '</small></span><span class="list-end">' +
     badge(item.mastered ? 'Mastered' : item.row.label, item.mastered ? 'win' : item.row.label.toLowerCase()) +
     '</span>' + icon('right') + '</button>').join('');
-  return '<div class="page-heading"><h1>Practice your mistakes</h1><p>Try the positions where you gave up the most winning chances.</p></div>' +
+  return '<div class="page-heading"><h1>Practice</h1></div>' +
+    '<section class="panel list activity-cards"><h2>Tactics</h2><p class="muted small">Solve original mating positions and build a daily streak.</p>' +
+    '<div class="actions">' + btn('Browse puzzles', 'puzzles', { className: 'primary' }) +
+    btn('Today’s puzzle', 'daily-puzzle') + '</div></section>' +
+    '<div class="page-heading"><h2>Practice your mistakes</h2><p>Retry positions from your own games.</p></div>' +
     '<div class="summary-grid two"><div class="panel stat"><span>To practice</span><strong>' + remaining.length +
     '</strong></div><div class="panel stat"><span>Mastered</span><strong>' + (queue.length - remaining.length) + '</strong></div></div>' +
     '<section class="panel list"><h2>Your positions</h2>' +
@@ -515,6 +594,228 @@ function drillScreen() {
       btn('Show solution', 'drill-reveal', { disabled: status === 'checking' }) :
       btn('Next position ' + icon('arrow'), 'next-drill', { className: 'primary' }) +
       btn('Retry position', 'retry-drill')) + '</div></section></div>';
+}
+
+function activityUi() {
+  return { btn, escape, movesTable, selectField };
+}
+
+function matchingPuzzles() {
+  return PUZZLES.filter((puzzle) => {
+    const { topic, length, progress } = puzzleFilters;
+    return (topic === 'all' || puzzle.topic === topic) &&
+      (length === 'all' || puzzle.inMoves === Number(length)) &&
+      (progress === 'all' || Boolean(state.puzzles.records[puzzle.id]?.solved) === (progress === 'solved'));
+  });
+}
+
+function renderPuzzleList() {
+  return puzzleListScreen(state.puzzles, matchingPuzzles(), puzzleFilters, activityUi());
+}
+
+function renderPuzzle() {
+  const session = puzzleSession;
+  const board = puzzleBoard(session.puzzle, session.moves);
+  const legal = selected && !session.pending ? board.moves({ square: selected, verbose: true }) : [];
+  const html = displayBoard(board, 'puzzle:' + session.puzzle.id, session.moves,
+    boardOptions(board, session.puzzle.fen.split(' ')[1], {
+      action: 'puzzle-square', selected, legal, last: board.history({ verbose: true }).at(-1),
+      hintSquares: session.reveal ? [session.reveal.slice(0, 2), session.reveal.slice(2, 4)] :
+        session.clue ? [session.clue] : [], disabled: session.pending || session.solved,
+    }));
+  return puzzleScreen(session, html, activityUi());
+}
+
+function openPuzzle(puzzle, daily = false) {
+  if (!puzzle) {
+    navigate('puzzles');
+    announce('No unsolved puzzles in this selection');
+    return;
+  }
+  puzzleSession = { puzzle, daily, day: calendarDay(), moves: [], remaining: puzzle.inMoves,
+    pending: false, clue: null, reveal: null, assisted: false, mistakes: 0, solved: false };
+  navigate('puzzle');
+  window.scrollTo(0, 0);
+}
+
+function playPuzzleMove(move) {
+  const session = puzzleSession;
+  const board = puzzleBoard(session.puzzle, session.moves);
+  const progress = state.puzzles.records[session.puzzle.id] ||= { attempts: 0, solved: false, clean: false };
+  progress.attempts++;
+  selected = null;
+  const win = puzzleSolutions(board, session.remaining).find((option) => uci(option) === move);
+  if (!win) {
+    session.mistakes++;
+    session.feedback = 'That move misses the forced mate. Try another idea.';
+    persist();
+    render();
+    return;
+  }
+  board.move(win);
+  session.moves.push(move);
+  session.clue = null;
+  session.reveal = null;
+  if (board.isCheckmate()) {
+    const clean = !session.assisted && !session.mistakes;
+    session.solved = true;
+    session.feedback = clean ? 'Solved without assistance.' : 'Solved. Try it again without a hint.';
+    progress.solved = true;
+    progress.clean ||= clean;
+    if (session.daily && !state.puzzles.days.includes(session.day)) state.puzzles.days.push(session.day);
+    persist();
+    render();
+    return;
+  }
+
+  const reply = puzzleDefense(board);
+  session.pending = true;
+  session.feedback = 'Good move. Look for mate after the defense.';
+  persist();
+  render();
+  setTimeout(() => {
+    if (screen !== 'puzzle' || puzzleSession !== session) return;
+    session.moves.push(uci(reply));
+    session.remaining--;
+    session.pending = false;
+    render();
+  }, 360);
+}
+
+function revealPuzzle(showMove) {
+  const session = puzzleSession;
+  if (session.pending || session.solved) return;
+  const board = puzzleBoard(session.puzzle, session.moves);
+  const move = puzzleSolutions(board, session.remaining)[0];
+  if (!move) return;
+  session.assisted = true;
+  if (showMove) {
+    session.reveal = uci(move);
+    session.feedback = 'Try ' + move.san + '.';
+  } else {
+    session.clue = move.from;
+    session.feedback = 'Look at the piece on ' + move.from + '.';
+  }
+  render();
+}
+
+function choosePuzzle(random = false) {
+  const remaining = matchingPuzzles().filter((puzzle) => !state.puzzles.records[puzzle.id]?.solved &&
+    puzzle.id !== puzzleSession?.puzzle.id);
+  const available = random && !remaining.length ? matchingPuzzles() : remaining;
+  openPuzzle(available[random ? Math.floor(Math.random() * available.length) : 0]);
+}
+
+function renderStudy() {
+  const studio = state.study;
+  const board = studyBoard(studio);
+  const html = displayBoard(board, 'study:' + studio.fen, studio.moves,
+    boardOptions(board, studio.flipped ? 'b' : 'w', {
+      action: 'study-square', selected,
+      legal: selected ? board.moves({ square: selected, verbose: true }) : [],
+      last: board.history({ verbose: true }).at(-1),
+    }));
+  return studyScreen({ studio, input: studyInput, analysis: studyAnalysis,
+    busy: task?.kind === 'study', message: error || studyFeedback, bookmarkName }, html, board, activityUi());
+}
+
+function changeStudy(update) {
+  stopTask();
+  Object.assign(state.study, update);
+  selected = null;
+  error = null;
+  studyAnalysis = null;
+  studyFeedback = '';
+  persist();
+  render();
+}
+
+function playStudyMove(move) {
+  const board = studyBoard(state.study);
+  try { board.move(move); } catch {
+    announce('This move is no longer legal in the position');
+    return;
+  }
+  changeStudy({ moves: [...state.study.moves, move] });
+}
+
+function analyzeStudy() {
+  const { fen, moves } = state.study;
+  const board = studyBoard(state.study);
+  if (!board.moves().length || outcome(board)) {
+    studyAnalysis = null;
+    studyFeedback = outcome(board)?.reason || 'This position is finished.';
+    render();
+    return;
+  }
+  studyFeedback = 'Stockfish is checking this position…';
+  void runTask('study', async (signal) => {
+    const position = 'fen ' + fen + (moves.length ? ' moves ' + moves.join(' ') : '');
+    const result = await engine.search(position, { limit: 'depth 12', lines: 3 }, signal);
+    signal.throwIfAborted();
+    studyAnalysis = result.lines.map((line) => ({
+      move: line.pv[0], san: sanLine(board, line.pv).slice(0, 6),
+      score: evaluationDisplay(whiteEvaluation(line.score, board.turn()), 'w').caption,
+    })).filter((line) => line.san.length);
+    studyFeedback = studyAnalysis.length ? '' : 'No engine line is available.';
+  });
+}
+
+function loadStudyInput() {
+  try {
+    const position = parseStudy(studyInput);
+    studyInput = '';
+    changeStudy(position);
+    announce('Position loaded');
+  } catch (caught) {
+    studyFeedback = caught.message;
+    render('#study-input');
+  }
+}
+
+function saveStudyPosition() {
+  const { bookmarks } = state.study;
+  const fen = studyBoard(state.study).fen();
+  if (bookmarks.some((item) => item.fen === fen)) return announce('This position is already saved');
+  if (bookmarks.length >= 250) return announce('Remove a saved position to make room');
+  bookmarks.push({ fen, title: bookmarkName.trim() || 'Position ' + (bookmarks.length + 1) });
+  bookmarkName = '';
+  persist();
+  render();
+}
+
+function enableAudio() {
+  if (!state.preferences.moveSounds || !window.AudioContext) return;
+  try {
+    audio ||= new AudioContext();
+    if (audio.state !== 'running') void audio.resume().catch(() => {});
+  } catch {
+    // Some preview environments have no audio output.
+  }
+}
+
+function playMoveSound(move) {
+  if (!state.preferences.moveSounds || audio?.state !== 'running') return;
+  const starts = audio.currentTime;
+  const tone = audio.createOscillator();
+  const volume = audio.createGain();
+  tone.frequency.value = move.san.endsWith('#') ? 600 : move.captured ? 220 : 390;
+  volume.gain.setValueAtTime(.07, starts);
+  volume.gain.exponentialRampToValueAtTime(.001, starts + .09);
+  tone.connect(volume).connect(audio.destination);
+  tone.start(starts);
+  tone.stop(starts + .1);
+}
+
+function delay(milliseconds, signal) {
+  return new Promise((resolve, reject) => {
+    const cancel = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', cancel);
+      resolve();
+    }, milliseconds);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
 }
 
 function clockMilliseconds(color, now = performance.now()) {
@@ -583,6 +884,11 @@ function syncClock() {
 
 function setForeground(value) {
   foreground = value;
+  if ((!foreground || document.hidden) && noteSave) persist();
+  if ((!foreground || document.hidden) && reviewReplay) {
+    stopReplay();
+    render();
+  }
   if ((!value || document.hidden) && screen === 'play') stopTask();
   syncClock();
   if (value && !document.hidden && screen === 'play') {
@@ -626,7 +932,9 @@ function runTask(kind, work) {
 function navigate(destination) {
   const changed = screen !== destination;
   if (changed) {
+    stopReplay();
     stopTask();
+    if (noteSave) persist();
     if (clockSession) { stopClock(); persist(); }
   }
   screen = destination;
@@ -666,6 +974,7 @@ function commitMove(move, refocus) {
   const completedMove = live.move(move);
   if (state.active.clock) state.active.clock[color] += state.active.clock.increment;
   state.active.moves.push(move);
+  playMoveSound(completedMove);
   if (native && state.preferences.haptics) native.postMessage({ action: 'haptic', text: completedMove.captured ? 'capture' : 'move' });
   hint = null;
   selected = null;
@@ -687,6 +996,8 @@ function maybeAskOpponent() {
   if (timeExpired()) return;
   void runTask('ai', async (signal) => {
     const result = await engine.search(positionCommand(game.moves), playingStyle(game.elo), signal);
+    signal.throwIfAborted();
+    if (state.preferences.opponentDelay && !game.clock) await delay(state.preferences.opponentDelay, signal);
     signal.throwIfAborted();
     const move = chooseOpponentMove(result, game.elo);
     if (!live.moves({ verbose: true }).some((candidate) => uci(candidate) === move)) {
@@ -749,7 +1060,8 @@ function promotionDialog(moves, play) {
 function tapSquare(board, square, action, play) {
   const choices = selected ? board.moves({ square: selected, verbose: true }).filter((move) => move.to === square) : [];
   if (choices.length > 1) {
-    promotionDialog(choices, play);
+    if (action === 'live-square' && state.preferences.autoQueen) play(uci(choices.find((move) => move.promotion === 'q')));
+    else promotionDialog(choices, play);
     return;
   }
   if (choices.length) {
@@ -762,8 +1074,9 @@ function tapSquare(board, square, action, play) {
 }
 
 function openReview(game) {
+  stopReplay();
   review = { game, ply: game.moves.length, flipped: false, variation: null, line: null,
-    step: 0, mistakesOnly: false, evaluations: new Map() };
+    step: 0, mistakesOnly: false, gradeFilter: 'all', evaluations: new Map() };
   navigate('review');
 }
 
@@ -800,10 +1113,54 @@ function startReview() {
   });
 }
 
+function stopReplay() {
+  if (!reviewReplay) return;
+  clearInterval(reviewReplay);
+  reviewReplay = null;
+}
+
+function stepReview(value, autoplay = false) {
+  if (!autoplay) stopReplay();
+  if (review.variation) review.step = value;
+  else review.ply = value;
+  render();
+}
+
 function showPly(value) {
+  stopReplay();
   review.ply = value;
   review.variation = null;
   render();
+}
+
+function startReplay() {
+  if (reviewReplay) {
+    stopReplay();
+    render();
+    return;
+  }
+  const next = root.querySelector('[aria-label="Next position"]');
+  if (next.disabled) {
+    if (review.variation) review.step = 0;
+    else review.ply = 0;
+  }
+  reviewReplay = setInterval(() => {
+    const control = root.querySelector('[aria-label="Next position"]');
+    if (!control || control.disabled) {
+      stopReplay();
+      if (screen === 'review') render();
+      return;
+    }
+    stepReview(Number(control.dataset.ply), true);
+  }, state.preferences.replaySpeed);
+  render();
+}
+
+function jumpMistake(worst) {
+  const rows = (review.game.review?.rows || []).filter((row) => row.loss >= .04);
+  const target = worst ? rows.reduce((a, b) => a.loss >= b.loss ? a : b) :
+    rows.find((row) => row.ply + 1 > review.ply) || rows[0];
+  if (target) showPly(target.ply + 1);
 }
 
 function currentReviewRow() {
@@ -915,7 +1272,34 @@ const actions = {
   play: () => navigate('play'),
   history: () => navigate('history'),
   train: () => navigate('train'),
+  puzzles: () => navigate('puzzles'),
+  study: () => navigate('study'),
   settings: () => navigate('settings'),
+  'daily-puzzle': () => openPuzzle(dailyPuzzle(), true),
+  'open-puzzle': ({ id }) => openPuzzle(puzzleById(id)),
+  'random-puzzle': () => choosePuzzle(true),
+  'next-puzzle': () => choosePuzzle(),
+  'retry-puzzle': () => openPuzzle(puzzleSession.puzzle, puzzleSession.daily),
+  'puzzle-clue': () => revealPuzzle(false),
+  'puzzle-reveal': () => revealPuzzle(true),
+  'puzzle-square': ({ square }) => {
+    if (puzzleSession.solved || puzzleSession.pending) return;
+    tapSquare(puzzleBoard(puzzleSession.puzzle, puzzleSession.moves), square, 'puzzle-square', playPuzzleMove);
+  },
+  'study-square': ({ square }) => tapSquare(studyBoard(state.study), square, 'study-square', playStudyMove),
+  'study-analyze': analyzeStudy,
+  'study-stop': () => { stopTask(); studyFeedback = ''; render(); },
+  'study-line': ({ move }) => playStudyMove(move),
+  'study-load': loadStudyInput,
+  'study-reset': () => confirmAction('Reset study board?', 'The current variation will be cleared. You can still open your saved positions.', 'confirm-study-reset', 'Reset board'),
+  'confirm-study-reset': () => { studyInput = ''; changeStudy({ fen: EMPTY_STUDY, moves: [] }); },
+  'study-undo': () => changeStudy({ moves: state.study.moves.slice(0, -1) }),
+  'study-flip': () => { state.study.flipped = !state.study.flipped; persist(); render(); },
+  'study-save': saveStudyPosition,
+  'study-bookmark': ({ index }) => changeStudy({ fen: state.study.bookmarks[index].fen, moves: [] }),
+  'study-remove': ({ index }) => { state.study.bookmarks.splice(Number(index), 1); persist(); render(); },
+  'study-share-fen': () => shareText(studyBoard(state.study).fen(), 'ChessIos-position.fen', 'text/plain'),
+  'study-share-pgn': () => shareText(studySharePgn(state.study), 'ChessIos-study.pgn', 'application/x-chess-pgn'),
   'choose-side': ({ side }) => {
     state.settings.side = side;
     persist();
@@ -932,6 +1316,7 @@ const actions = {
     if (task?.kind === 'hint') stopTask();
     tapSquare(live, square, 'live-square', (move) => commitMove(move, true));
   },
+  'live-flip': () => { state.active.flipped = !state.active.flipped; persist(); render(); },
   'retry-ai': () => { error = null; maybeAskOpponent(); },
   hint: askHint,
   'reveal-hint': () => { hint.revealed = true; render(); },
@@ -949,9 +1334,13 @@ const actions = {
     stopTask();
     stopClock();
     persist();
-    confirmAction('Resign this game?', 'The game will be recorded as a loss. You can review the moves you played.', 'confirm-resign', 'Resign');
+    if (!state.preferences.confirmResign) {
+      actions['confirm-resign']();
+      return;
+    }
+    confirmAction('Resign this game?',  'The game will be recorded as a loss. You can review the moves you played.', 'confirm-resign', 'Resign');
   },
-  'confirm-resign': () => { document.querySelector('#dialog').close(); ended({ winner: opposite(state.active.color), reason: 'Resignation' }); },
+  'confirm-resign': () => { if (document.querySelector('#dialog').open) document.querySelector('#dialog').close(); ended({ winner: opposite(state.active.color), reason: 'Resignation' }); },
   'close-dialog': () => { document.querySelector('#dialog').close(); syncClock(); maybeAskOpponent(); },
   'open-review': ({ id }) => openReview(state.history.find((game) => game.id === id)),
   rematch: () => {
@@ -962,12 +1351,15 @@ const actions = {
   analyze: startReview,
   'pause-review': () => { stopTask(); render(); },
   'review-ply': ({ ply }) => showPly(Number(ply)),
-  step: ({ ply }) => {
-    if (review.variation) { review.step = Number(ply); render(); }
-    else showPly(Number(ply));
-  },
+  step: ({ ply }) => stepReview(Number(ply)),
+  autoplay: startReplay,
+  'worst-move': () => jumpMistake(true),
+  'next-mistake': () => jumpMistake(false),
+  'history-search': () => render('#history-search'),
+  favorite: () => { review.game.favorite = !review.game.favorite; persist(); render(); },
   flip: () => { review.flipped = !review.flipped; render(); },
   variation: ({ line }) => {
+    stopReplay();
     review.variation = review.variation && review.line === line ? null : currentReviewRow();
     review.line = line;
     review.step = 0;
@@ -1013,16 +1405,41 @@ const actions = {
 
 root.addEventListener('click', (event) => {
   const target = event.target.closest('[data-action]');
-  if (target && !target.disabled) actions[target.dataset.action]?.(target.dataset);
+  if (target && !target.disabled) {
+    enableAudio();
+    actions[target.dataset.action]?.(target.dataset);
+  }
 });
 root.addEventListener('input', (event) => {
   if (event.target.id === 'elo-slider') setElo(event.target.value);
+  if (event.target.id === 'study-input') studyInput = event.target.value;
+  if (event.target.id === 'study-name') bookmarkName = event.target.value;
+  if (event.target.id === 'history-search') historyFilters.text = event.target.value;
+  if (event.target.id === 'game-note') {
+    review.game.note = event.target.value;
+    clearTimeout(noteSave);
+    noteSave = setTimeout(persist, 300);
+  }
+});
+root.addEventListener('focusin', ({ target }) => {
+  if (target.id === 'game-note' && reviewReplay) {
+    stopReplay();
+    root.querySelector('[data-action="autoplay"]').textContent = 'Autoplay';
+  }
 });
 root.addEventListener('change', (event) => {
   const { target } = event;
   if (target.id === 'elo-entry' || target.id === 'elo-slider') {
     setElo(target.value || state.settings.elo);
     persist();
+  }
+  if (target.id === 'quickGame' && Object.hasOwn(QUICK_GAMES, target.value)) {
+    const { elo, timeControl, opening, assist } = QUICK_GAMES[target.value];
+    Object.assign(state.settings, { elo, timeControl, opening, assist, legalMoves: true, hints: true, takebacks: true });
+    persist();
+    const choice = target.value;
+    render('#quickGame');
+    root.querySelector('#quickGame').value = choice;
   }
   if (target.dataset.group === 'game') {
     expandedSetup = root.querySelector('#setup-help').open;
@@ -1040,6 +1457,17 @@ root.addEventListener('change', (event) => {
     render('#' + target.id);
   }
   if (target.id === 'resultFilter') { resultFilter = target.value; render('#resultFilter'); }
+  const historyOptions = { historyColor: 'color', historyClock: 'clock', historySort: 'sort', historyFavorite: 'favorite' };
+  if (Object.hasOwn(historyOptions, target.id)) {
+    historyFilters[historyOptions[target.id]] = target.type === 'checkbox' ? target.checked : target.value;
+    render('#' + target.id);
+  }
+  if (target.id === 'reviewGrade') { review.gradeFilter = target.value; render('#reviewGrade'); }
+  const puzzles = { puzzleTopic: 'topic', puzzleLength: 'length', puzzleProgress: 'progress' };
+  if (Object.hasOwn(puzzles, target.id)) {
+    puzzleFilters[puzzles[target.id]] = target.value;
+    render('#' + target.id);
+  }
   if (target.id === 'practiceFilter') { practiceFilter = target.value; render('#practiceFilter'); }
   if (target.id === 'backup-file') {
     const file = target.files?.[0];
@@ -1058,11 +1486,23 @@ root.addEventListener('toggle', ({ target }) => {
 
 function resetFilters() {
   expandedSetup = false;
+  puzzleFilters = { topic: 'all', length: 'all', progress: 'all' };
+  puzzleSession = null;
+  studyAnalysis = null;
+  studyInput = '';
+  studyFeedback = '';
+  bookmarkName = '';
+  historyFilters = { color: 'all', clock: 'all', favorite: false, sort: 'recent', text: '' };
   resultFilter = 'all';
   practiceFilter = 'all';
 }
 
 document.addEventListener('keydown', (event) => {
+  if (screen === 'history' && event.key === 'Enter' && event.target.id === 'history-search') {
+    event.preventDefault();
+    render('#history-search');
+    return;
+  }
   if (screen !== 'review' || root.querySelector('#dialog')?.open ||
       !['ArrowLeft', 'ArrowRight'].includes(event.key) || /^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
   const control = root.querySelector('[aria-label="' + (event.key === 'ArrowLeft' ? 'Previous position' : 'Next position') + '"]');

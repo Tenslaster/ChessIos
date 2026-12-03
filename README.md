@@ -22,6 +22,14 @@ Smart coaching offers a second hint when the engine finds a viable alternative. 
 - The precision percentage reflects how much of your estimated winning chance you kept compared with Stockfish’s top move at the same search depth. It averages your scored moves and excludes positions where you had only one legal move.
 - Threefold repetition and the fifty-move rule automatically end a game in a draw.
 
+## More ways to play and study
+
+- **Play** has 33 starting positions including the normal start, 15 clock choices including untimed and custom, and eight quick setups. Pick a setup to load its settings, then adjust anything you want before starting. You can flip the board during a game.
+- **Practice → Browse puzzles** has 30 original forced mates in one or two. Filter by theme, length, or solved status. Try the daily puzzle, build a streak, or choose a surprise puzzle. Every legal forcing solution is accepted.
+- **Study** opens FEN positions or a single pasted PGN game. Explore moves for either side, compare up to three Stockfish lines, save named positions, and share the current FEN or variation as PGN.
+- **History** can search by opening, Elo, date, or note. Filter and sort games, mark favorites, and write notes in review. Move-grade filters, autoplay, and buttons for the next or biggest mistake help you review longer games.
+- **Settings** offers eight board themes, animation and autoplay speeds, move sounds, optional automatic queen promotion in AI games, adjustable highlights, and display options for the live move list and review evaluation. Backups include puzzle progress and saved Study positions.
+
 ## Install on iPhone or iPad
 
 ChessIos requires **iOS or iPadOS 16.4 or later**.

@@ -7,9 +7,11 @@ import { ChessEngine, chooseOpponentMove, parseInfo, playingStyle, positionComma
 import { analyzeMove, explanation } from '../web/review.js';
 import { evaluationDisplay, positionEvaluation, whiteEvaluation } from '../web/evaluation.js';
 import { adjacentMove, movementSquares } from '../web/motion.js';
-import { OPENINGS, canTakeBack, clockText, firstPlayerPly, playerMoveCount, remainingTime } from '../web/options.js';
+import { OPENINGS, QUICK_GAMES, TIME_CONTROLS, preferences, canTakeBack, clockText, firstPlayerPly, playerMoveCount, remainingTime } from '../web/options.js';
 import { hintIdeas } from '../web/coach.js';
 import { createBackup, mergeBackup } from '../web/backup.js';
+import { PUZZLES, calendarDay, dailyPuzzle, dailyStreak, puzzleBoard, puzzleDefense, puzzleSolutions } from '../web/puzzles.js';
+import { checkedPosition, parseStudy, studyBoard, studySharePgn } from '../web/study.js';
 
 const startingDate = new Date('2026-12-02T12:00:00Z');
 const fool = ['f2f3', 'e7e5', 'g2g4', 'd8h4'];
@@ -208,4 +210,87 @@ test('backup round trip validates games, keeps existing games and merges drill p
   assert.throws(() => mergeBackup(current, createBackup({ ...imported, history: [{ ...second, moves: ['a2h8'] }] })),
     /illegal move/);
   assert.throws(() => mergeBackup(current, '{"history":[]}'), /supported/);
+});
+
+test('new quick setups load valid combinations and settings restore from older saves', () => {
+  assert.equal(Object.keys(OPENINGS).length, 33);
+  assert.equal(Object.keys(TIME_CONTROLS).length, 15);
+  for (const preset of Object.values(QUICK_GAMES)) {
+    const game = newGame({ ...preset, side: 'w' }, startingDate);
+    assert(game.elo > 0);
+    assert.doesNotThrow(() => boardAt(game.moves));
+    assert.equal(Boolean(game.clock), preset.timeControl !== 'none');
+  }
+  const selected = preferences({ theme: 'orchid', animationSpeed: '340', replaySpeed: '650',
+    opponentDelay: '850', showEvaluation: false, autoQueen: true });
+  assert.equal(selected.theme, 'orchid');
+  assert.equal(selected.animationSpeed, 340);
+  assert.equal(selected.replaySpeed, 650);
+  assert.equal(selected.opponentDelay, 850);
+  assert.equal(selected.showEvaluation, false);
+  assert.equal(selected.autoQueen, true);
+  assert.equal(restore(JSON.stringify({ history: [], settings: {} })).puzzles.days.length, 0);
+});
+
+test('every catalog puzzle has a legal forced mate and a legal defense when needed', () => {
+  assert.equal(PUZZLES.length, 30);
+  assert.equal(new Set(PUZZLES.map(({ fen }) => fen)).size, 30);
+  for (const puzzle of PUZZLES) {
+    const board = puzzleBoard(puzzle);
+    assert.doesNotThrow(() => checkedPosition(puzzle.fen));
+    const solutions = puzzleSolutions(board, puzzle.inMoves);
+    assert(solutions.length, puzzle.id);
+    for (const solution of solutions) {
+      const copy = puzzleBoard(puzzle, [uci(solution)]);
+      if (puzzle.inMoves === 1) assert(copy.isCheckmate(), puzzle.id);
+      else {
+        assert(!copy.isGameOver(), puzzle.id);
+        const defense = puzzleDefense(copy);
+        copy.move(defense);
+        const mate = puzzleSolutions(copy, 1)[0];
+        copy.move(mate);
+        assert(copy.isCheckmate(), puzzle.id);
+      }
+    }
+    assert.equal(board.fen(), puzzle.fen);
+  }
+});
+
+test('daily puzzles rotate across the full catalog and count consecutive local days', () => {
+  const first = new Date(2026, 11, 6, 12);
+  const ids = Array.from({ length: 30 }, (_, offset) => dailyPuzzle(new Date(2026, 11, 6 + offset, 12)).id);
+  assert.equal(new Set(ids).size, 30);
+  const day = calendarDay(first);
+  assert.equal(dailyStreak([day, day - 1, day - 2], day), 3);
+  assert.equal(dailyStreak([day - 1, day - 2], day), 2);
+  assert.equal(dailyStreak([day - 2], day), 0);
+});
+
+test('study imports PGN and FEN, exports a variation, and rejects impossible king positions', () => {
+  const study = parseStudy('1. e4 e5 2. Nf3 Nc6');
+  assert.equal(study.moves.length, 4);
+  assert.match(studySharePgn(study), /e4 e5 2\. Nf3 Nc6/);
+  const fen = '8/8/4k3/8/4K3/8/3Q4/8 w - - 0 1';
+  const custom = parseStudy(fen);
+  assert.equal(studyBoard(custom).fen(), fen);
+  assert.match(studySharePgn(custom), /\[FEN "/);
+  assert.throws(() => parseStudy('8/8/4k3/4K3/8/8/8/8 w - - 0 1'), /still in check/);
+  assert.throws(() => parseStudy('4k3/8/8/8/8/8/8/4K3 w K - 0 1'), /original squares/);
+  assert.throws(() => parseStudy('INVALID'), /Could not open position/);
+});
+
+test('backups merge puzzle records and named study positions without duplicates', () => {
+  const current = initialState();
+  const incoming = initialState();
+  const daily = calendarDay(startingDate);
+  const id = PUZZLES[0].id;
+  current.puzzles.records[id] = { solved: true, clean: false, attempts: 3 };
+  incoming.puzzles.records[id] = { solved: true, clean: true, attempts: 1 };
+  incoming.puzzles.days = [daily];
+  incoming.study.bookmarks.push({ title: 'Practice', fen: PUZZLES[0].fen });
+  const merged = mergeBackup(current, createBackup(incoming)).state;
+  assert.deepEqual(merged.puzzles.records[id], { solved: true, clean: true, attempts: 3 });
+  assert.deepEqual(merged.puzzles.days, [daily]);
+  assert.equal(merged.study.bookmarks[0].title, 'Practice');
+  assert.equal(mergeBackup(merged, createBackup(incoming)).state.study.bookmarks.length, 1);
 });

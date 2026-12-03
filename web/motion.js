@@ -22,8 +22,8 @@ export function movementSquares(move, backward) {
   return backward ? pairs.map(([from, to]) => [to, from]) : pairs;
 }
 
-export function playMotion(board, { move, backward, started }, elapsed = performance.now() - started) {
-  if (elapsed >= MOVE_DURATION || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+export function playMotion(board, { move, backward, started, duration = MOVE_DURATION }, elapsed = performance.now() - started) {
+  if (elapsed >= duration || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const square = (name) => board.querySelector('[data-square="' + name + '"]');
   const slide = (element, source, target) => {
     const from = source.getBoundingClientRect();
@@ -32,7 +32,7 @@ export function playMotion(board, { move, backward, started }, elapsed = perform
     const animation = element.animate([
       { transform: offset },
       { transform: 'translate(0,0)' },
-    ], { duration: MOVE_DURATION, easing: 'cubic-bezier(.18,.72,.29,1)' });
+    ], { duration, easing: 'cubic-bezier(.18,.72,.29,1)' });
     animation.currentTime = elapsed;
     return animation;
   };
@@ -45,7 +45,7 @@ export function playMotion(board, { move, backward, started }, elapsed = perform
     layer.className = 'capture-ghost';
     layer.innerHTML = pieceImage(move.captured, opposite(move.color));
     target.append(layer);
-    const fade = layer.animate([{ opacity: 1 }, { opacity: 0 }], { duration: MOVE_DURATION * .65 });
+    const fade = layer.animate([{ opacity: 1 }, { opacity: 0 }], { duration: duration * .65 });
     fade.currentTime = elapsed;
     fade.onfinish = () => layer.remove();
   }

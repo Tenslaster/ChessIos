@@ -150,7 +150,7 @@ private struct ChessWebView: UIViewRepresentable {
                 }
             case "share":
                 guard let view = message.webView, let filename = request["filename"],
-                      filename == "ChessIos-backup.json" || filename.range(of: #"^ChessIos-\d{4}-\d{2}-\d{2}\.pgn$"#, options: .regularExpression) != nil
+                      ["ChessIos-backup.json", "ChessIos-position.fen", "ChessIos-study.pgn"].contains(filename) || filename.range(of: #"^ChessIos-\d{4}-\d{2}-\d{2}\.pgn$"#, options: .regularExpression) != nil
                 else { return }
                 share(text: text, filename: filename, from: view)
             default:

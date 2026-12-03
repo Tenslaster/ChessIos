@@ -1,3 +1,5 @@
+import { mergePuzzles } from './puzzles.js';
+import { EMPTY_STUDY } from './study.js';
 import { Chess, REVIEW_VERSION, limitElo, precision, restore, uci } from './model.js';
 import { OPENINGS, firstPlayerPly, playerMoveCount, trainingSettings } from './options.js';
 
@@ -65,13 +67,14 @@ function readGame(game, completed) {
   const saved = {
     ...settings, opening: openingPly ? settings.opening : 'standard', openingPly,
     id: game.id, color: game.color, elo: limitElo(game.elo), assist: game.assist !== false, moves: game.moves,
-    startedAt: new Date(game.startedAt).toISOString(), clock: clock ?
+    startedAt: new Date(game.startedAt).toISOString(), flipped: game.flipped === true, clock: clock ?
       { w: clock.w, b: clock.b, initial: clock.initial, increment: clock.increment } : null,
   };
   if (!completed) return { ...saved, paused: Boolean(clock) };
   return { ...saved, endedAt: new Date(game.endedAt).toISOString(),
     result: { winner: game.result.winner, reason: game.result.reason.slice(0, 80) },
-    review: checkedReview(game.review, saved, positions) };
+    review: checkedReview(game.review, saved, positions),
+    favorite: game.favorite === true, note: typeof game.note === 'string' ? game.note.slice(0, 1500) : '' };
 }
 
 export function mergeBackup(current, text) {
@@ -91,9 +94,13 @@ export function mergeBackup(current, text) {
     if (!existing) {
       history.set(game.id, game);
       added++;
-    } else if (game.review?.complete && !existing.review?.complete &&
-        game.moves.join(' ') === existing.moves.join(' ')) {
-      history.set(game.id, { ...existing, review: game.review });
+    } else if (game.moves.join(' ') === existing.moves.join(' ')) {
+      history.set(game.id, {
+        ...existing,
+        review: game.review?.complete && !existing.review?.complete ? game.review : existing.review,
+        favorite: Boolean(existing.favorite || game.favorite),
+        note: existing.note || game.note,
+      });
     }
   }
   const existingActive = current.active || (imported.active ? readGame(imported.active, false) : null);
@@ -109,11 +116,18 @@ export function mergeBackup(current, text) {
       mastered: Boolean(drills[key]?.mastered || value.mastered === true),
     };
   }
+  const bookmarks = [...current.study.bookmarks];
+  for (const bookmark of imported.study.bookmarks) {
+    if (!bookmarks.some((old) => old.fen === bookmark.fen) && bookmarks.length < 250) bookmarks.push(bookmark);
+  }
+  const hasWorkingPosition = current.study.fen !== EMPTY_STUDY || current.study.moves.length;
+  const workingStudy = hasWorkingPosition || !data.study ? current.study : imported.study;
   return {
     added,
     state: {
       ...current, history: [...history.values()].sort((a, b) => Date.parse(b.endedAt) - Date.parse(a.endedAt)),
       active, drills, settings: imported.settings, preferences: imported.preferences,
+      puzzles: mergePuzzles(current.puzzles, imported.puzzles), study: { ...workingStudy, bookmarks },
     },
   };
 }

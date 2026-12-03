@@ -6,7 +6,7 @@ export { pieceImage };
 const files = [...'abcdefgh'];
 
 export function drawBoard(board, options = {}) {
-  const { color = 'w', action, selected, legal = [], last, hint, hintSquares, muted, preview, disabled } = options;
+  const { color = 'w', action, selected, legal = [], last, hint, hintSquares, muted, preview, disabled, showLast = true } = options;
   const visualFiles = color === 'w' ? files : [...files].reverse();
   const ranks = color === 'w' ? [8, 7, 6, 5, 4, 3, 2, 1] : [1, 2, 3, 4, 5, 6, 7, 8];
   const highlights = new Set(legal.map((move) => move.to));
@@ -16,7 +16,7 @@ export function drawBoard(board, options = {}) {
     const isTarget = highlights.has(square);
     const classes = [
       'square', (rank + files.indexOf(file)) % 2 === 0 ? 'light' : 'dark',
-      last && (square === last.from || square === last.to) ? 'last' : '',
+      showLast && last && (square === last.from || square === last.to) ? 'last' : '',
       (hintSquares?.includes(square) || (hint && (square === hint.slice(0, 2) || square === hint.slice(2, 4)))) ? 'hint' : '',
       selected === square ? 'selected' : '',
       isTarget ? (piece ? 'capture' : 'target') : '',

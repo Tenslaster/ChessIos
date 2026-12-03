@@ -1,4 +1,6 @@
 import { Chess } from 'chess.js';
+import { puzzleState } from './puzzles.js';
+import { studyState } from './study.js';
 import { OPENINGS, defaultPreferences, makeClock, preferences, trainingSettings } from './options.js';
 
 export { Chess };
@@ -131,6 +133,8 @@ export const initialState = () => ({
   active: null,
   history: [],
   drills: {},
+  puzzles: puzzleState(),
+  study: studyState(),
 });
 
 export function restore(raw) {
@@ -143,7 +147,9 @@ export function restore(raw) {
     settings.elo = limitElo(settings.elo);
     return { ...initialState(), ...saved,
       settings: { ...settings, ...trainingSettings(settings) },
-      preferences: preferences(saved.preferences) };
+      preferences: preferences(saved.preferences),
+      puzzles: puzzleState(saved.puzzles),
+      study: studyState(saved.study) };
   } catch {
     return initialState();
   }

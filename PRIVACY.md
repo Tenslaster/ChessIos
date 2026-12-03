@@ -8,11 +8,11 @@ ChessIos does not collect or send personal information, chess moves, device iden
 
 ## What stays on your device
 
-ChessIos stores your current and completed games, move reviews, practice progress, and settings in its app data. Your device may include that data in backups you enable through iOS. ChessIos keeps these records until you clear them or delete the app.
+ChessIos stores your current and completed games, move reviews, practice and puzzle progress, saved study positions, game notes, and settings in its app data. Your device may include that data in backups you enable through iOS. ChessIos keeps these records until you clear them or delete the app.
 
 ## Sharing and deletion
 
-ChessIos only exports data when you use the PGN or backup share button. You choose where the exported file goes. Imported files are read on your device. Use Settings → Clear saved data to remove local games, practice progress, and preferences. Files you share or save elsewhere are managed separately.
+ChessIos only exports data when you use the PGN, FEN, or backup share button. You choose where the exported file goes. Imported files are read on your device. Use Settings → Clear saved data to remove local games, practice progress, and preferences. Files you share or save elsewhere are managed separately.
 
 ## Contact
 
