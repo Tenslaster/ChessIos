@@ -6,7 +6,7 @@ import { ChessEngine, chooseOpponentMove, playingStyle, positionCommand } from '
 import { drawBoard, pieceImage } from './board.js';
 import { analyzeMove, evaluationFromPlayer, explanation } from './review.js';
 import { evaluationDisplay, positionEvaluation, whiteEvaluation } from './evaluation.js';
-import { adjacentMove, playMotion } from './motion.js';
+import { adjacentMove, playMotion, replayCursor } from './motion.js';
 import { ANIMATION_SPEEDS, HINT_MODES, OPENINGS, OPPONENT_DELAYS, QUICK_GAMES, REVIEW_SPEEDS, THEMES, TIME_CONTROLS, canTakeBack, clockText, firstPlayerPly,
   playerMoveCount, preferences, remainingTime, trainingSettings } from './options.js';
 import { hintIdeas } from './coach.js';
@@ -16,6 +16,9 @@ import { EMPTY_STUDY, parseStudy, studyBoard, studySharePgn } from './study.js';
 import { puzzleListScreen, puzzleScreen, studyScreen } from './activities.js';
 
 const root = document.querySelector('#app');
+const page = root.querySelector('#page');
+const dialog = root.querySelector('#dialog');
+const noticeElement = root.querySelector('#notice');
 const storageKey = 'chessios.v1';
 const native = window.webkit?.messageHandlers?.chess;
 function readSaved() {
@@ -30,11 +33,12 @@ const engine = new ChessEngine();
 let live = new Chess();
 let screen = 'play';
 let selected;
+let liveReplayPly = null;
 let hint;
 let task;
 let error;
 let saveError;
-let notice;
+let noticeTimer;
 let review;
 let drill;
 let boardView;
@@ -55,6 +59,8 @@ let studyFeedback = '';
 let reviewReplay;
 let audio;
 let noteSave;
+let historyScroll = 0;
+let returnToHistory;
 let historyFilters = { color: 'all', clock: 'all', favorite: false, sort: 'recent', text: '' };
 
 try {
@@ -141,8 +147,7 @@ function layout(body) {
     body + '</main><nav class="tabs" aria-label="Main navigation"><div class="tabs-inner">' +
     tabs.map(([id, label]) => '<button type="button" data-action="' + id + '" ' +
       (activeTab() === id ? 'aria-current="page"' : '') + '>' + icon(id) + '<span>' + label + '</span></button>').join('') +
-    '</div></nav></div><dialog id="dialog"></dialog><div id="notice" class="notice" role="status">' +
-    (notice ? escape(notice) : '') + '</div>';
+    '</div></nav></div>';
 }
 
 function render(focus) {
@@ -150,10 +155,15 @@ function render(focus) {
     puzzles: renderPuzzleList, puzzle: renderPuzzle, study: renderStudy };
   const oldShare = root.querySelector('.eval-fill')?.style.height;
   const oldTop = root.querySelector('.eval-track')?.dataset.top;
+  const oldListScroll = page.querySelector('.move-table')?.scrollTop;
+  const scoringOpen = page.querySelector('.scoring')?.open;
+  const active = document.activeElement;
+  const editor = ['study-input', 'study-name', 'game-note'].includes(active?.id) ? active : null;
+  const replayButton = active?.dataset.replayControl;
   boardView = null;
   root.className = 'theme-' + state.preferences.theme +
     (state.preferences.pieceContrast ? ' piece-contrast' : '') + (state.preferences.strongMoveMarkers ? ' strong-markers' : '');
-  root.innerHTML = layout(pages[screen]());
+  page.innerHTML = layout(pages[screen]());
   const transition = adjacentMove(renderedBoard, boardView);
   const samePosition = boardView && renderedBoard?.id === boardView.id &&
     renderedBoard.color === boardView.color && renderedBoard.moves.join(' ') === boardView.moves.join(' ');
@@ -161,27 +171,46 @@ function render(focus) {
   else if (!samePosition) movement = null;
   renderedBoard = boardView;
   if (movement && state.preferences.animation) playMotion(root.querySelector('.board'), { ...movement, duration: state.preferences.animationSpeed });
+  const scoring = page.querySelector('.scoring');
+  if (scoring && scoringOpen) scoring.open = true;
+  keepMoveInView(samePosition ? oldListScroll : undefined);
   refreshEvaluation(oldTop, oldShare);
   syncClock();
-  if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
+  if (!dialog.open) {
+    const selector = focus || (editor ? '#' + editor.id : replayButton ? '[data-replay-control="' + replayButton + '"]' : null);
+    const target = selector && page.querySelector(selector);
+    if (target && !target.disabled) {
+      target.focus({ preventScroll: true });
+      if (editor && target.id === editor.id) target.setSelectionRange(editor.selectionStart, editor.selectionEnd);
+    }
+  }
+}
+
+function keepMoveInView(previousScroll) {
+  const list = page.querySelector('.move-table');
+  if (!list) return;
+  if (previousScroll !== undefined) {
+    list.scrollTop = previousScroll;
+    return;
+  }
+  const current = list.querySelector('.move.current');
+  if (!current) return;
+  const bounds = list.getBoundingClientRect();
+  const move = current.getBoundingClientRect();
+  if (move.bottom > bounds.bottom) list.scrollTop += move.bottom - bounds.bottom;
+  else if (move.top < bounds.top) list.scrollTop -= bounds.top - move.top;
 }
 
 function announce(text) {
-  notice = text;
-  const element = document.querySelector('#notice');
-  if (element) element.textContent = text;
-  setTimeout(() => {
-    if (notice !== text) return;
-    notice = null;
-    const current = document.querySelector('#notice');
-    if (current) current.textContent = '';
-  }, 2600);
+  clearTimeout(noticeTimer);
+  noticeElement.textContent = text;
+  noticeTimer = setTimeout(() => { noticeElement.textContent = ''; }, 2600);
 }
 
 function selectField(label, id, options, value, group) {
   return '<label class="option-field" for="' + id + '"><strong>' + label + '</strong><select id="' + id +
     '" data-group="' + group + '">' + Object.entries(options).map(([key, option]) =>
-      '<option value="' + key + '"' + (String(value) === key ? ' selected' : '') + '>' +
+      '<option value="' + key + '"' + (String(value) === key ? ' selected' : '') + (option.disabled ? ' disabled' : '') + '>' +
       (typeof option === 'string' ? option : option.name) + '</option>').join('') + '</select></label>';
 }
 
@@ -198,9 +227,17 @@ function numberField(label, id, value, min, max) {
     '" value="' + value + '"></label>';
 }
 
+function currentQuickSetup(settings) {
+  return Object.entries(QUICK_GAMES).find(([, preset]) =>
+    preset.elo === settings.elo && preset.opening === settings.opening && preset.timeControl === settings.timeControl &&
+    preset.assist === settings.assist && (!settings.assist ||
+      (settings.legalMoves && settings.hints && settings.takebacks)))?.[0] || 'custom';
+}
+
 function gameOptions(settings) {
   return '<div class="option-grid game-options">' +
-    selectField('Quick setup', 'quickGame', { custom: 'Custom setup', ...QUICK_GAMES }, 'custom', 'quick') +
+    selectField('Quick setup', 'quickGame', { custom: { name: 'Custom setup', disabled: true }, ...QUICK_GAMES },
+      currentQuickSetup(settings), 'quick') +
     selectField('Time control', 'timeControl', TIME_CONTROLS, settings.timeControl, 'game') +
     selectField('Opening', 'opening', OPENINGS, settings.opening, 'game') +
     (settings.timeControl === 'custom' ? numberField('Minutes per side', 'minutes', settings.minutes, 1, 90) +
@@ -244,7 +281,7 @@ function settingsScreen() {
     '<label class="button file-button">Import backup<input type="file" id="backup-file" accept=".json,application/json"></label></div>' +
     btn('Clear saved data', 'clear-data', { className: 'quiet' }) +
     '</section><section class="panel settings-card"><h2>About ChessIos</h2><p class="muted small">Offline chess against Stockfish. Version ' +
-    escape(window.chessIosBuildVersion || '1.2.0') + '.</p>' +
+    escape(window.chessIosBuildVersion || '1.2.1') + '.</p>' +
     '<div class="actions">' + btn('Privacy policy', 'privacy') + btn('Licenses', 'licenses') + '</div></section></div>';
 }
 
@@ -290,15 +327,53 @@ function hintPanel(current) {
       attrs: 'data-index="' + item + '" aria-pressed="' + (item === index) + '"' }) + '</div>').join('') + '</div>';
 }
 
+function gameReplayControls(game, ply, last) {
+  const count = game.moves.length;
+  const atLive = liveReplayPly === null;
+  const who = ply <= (game.openingPly || 0) ? 'Opening setup' : last?.color === game.color ? 'You' : 'Stockfish';
+  const moveText = last
+    ? who + ' · ' + Math.ceil(ply / 2) + (ply % 2 ? '. ' : '… ') + last.san + ' · ' + last.from + ' → ' + last.to
+    : 'Starting position';
+  const buttons = [
+    ['first', 'First position', 0],
+    ['left', 'Previous position', ply - 1],
+    ['right', 'Next position', ply + 1],
+    ['last', 'Return to live position', count],
+  ];
+  return '<section class="live-replay" aria-label="In-game replay">' +
+    '<div class="live-replay-status" role="status"><span class="badge ' + (atLive ? 'win' : '') + '">' +
+    (atLive ? 'Live' : 'Replaying') + '</span><span>' + escape(moveText) + '</span></div>' +
+    '<div class="playback live-replay-buttons" aria-label="Replay controls">' +
+    buttons.map(([symbol, label, value]) => btn(icon(symbol) + (symbol === 'last' ? '<span>Live</span>' : ''),
+      'live-step', { attrs: 'aria-label="' + label + '" data-ply="' + value + '" data-replay-control="' + symbol + '"',
+        disabled: value === ply || value < 0 || value > count })).join('') + '</div>' +
+    (atLive ? '' : '<p class="muted small">Return to Live to play.' +
+      (game.clock && !game.paused ? ' The game clock keeps running.' : '') + '</p>') + '</section>';
+}
+
+function showLivePly(ply, control) {
+  if (dialog.open || screen !== 'play' || !state.active) return;
+  liveReplayPly = replayCursor(ply, state.active.moves.length);
+  selected = null;
+  const focus = control ? '[data-replay-control="' + control + '"]' : '[data-action="live-ply"][aria-current="step"]';
+  render(focus);
+  if (control && document.activeElement === document.body) {
+    page.querySelector('.live-replay [data-replay-control]:not(:disabled)')?.focus({ preventScroll: true });
+  }
+}
+
 function gameScreen() {
   const game = state.active;
   const human = live.turn() === game.color;
-  const last = live.history({ verbose: true }).at(-1);
-  const legal = selected && game.assist && game.legalMoves !== false ? live.moves({ square: selected, verbose: true }) : [];
+  const atLive = liveReplayPly === null;
+  const ply = liveReplayPly ?? game.moves.length;
+  const board = atLive ? live : boardAt(game.moves, ply);
+  const last = board.history({ verbose: true }).at(-1);
+  const legal = atLive && selected && game.assist && game.legalMoves !== false ? live.moves({ square: selected, verbose: true }) : [];
   const selectedIdea = hint?.ideas[hint.index];
-  const hintSquares = hint && (hint.revealed
+  const hintSquares = atLive && hint ? (hint.revealed
     ? [selectedIdea.move.slice(0, 2), selectedIdea.move.slice(2, 4)]
-    : hint.ideas.map(({ move }) => move.slice(0, 2)));
+    : hint.ideas.map(({ move }) => move.slice(0, 2))) : undefined;
   const message = error || (game.paused ? 'Clock paused' : task?.kind === 'ai' || !human ? 'Stockfish is thinking…' :
     task?.kind === 'hint' ? 'Finding coaching ideas…' : live.isCheck() ? 'You’re in check' : 'Your move');
   const orientation = game.flipped ? opposite(game.color) : game.color;
@@ -311,28 +386,30 @@ function gameScreen() {
       '<span class="turn-light" aria-label="' + (bot ? 'Stockfish' : 'You') + ' to move"></span>' : '') + '</div>';
   };
   return '<div class="game-layout"><section class="board-panel">' + player(opposite(orientation)) +
-    displayBoard(live, game.id, game.moves, boardOptions(live, orientation, {
-      action: 'live-square', selected, legal, last, hintSquares, disabled: game.paused,
-    })) + player(orientation, true) + '</section>' +
+    displayBoard(board, game.id, game.moves.slice(0, ply), boardOptions(board, orientation, {
+      action: 'live-square', selected, legal, last, hintSquares, disabled: game.paused || !atLive || !human,
+    })) + player(orientation, true) + gameReplayControls(game, ply, last) + '</section>' +
     '<section class="panel game-details"><h1>' + (game.openingPly ? OPENINGS[game.opening].name : 'Practice game') + '</h1>' +
-    '<p class="game-message ' + (error ? 'warning' : '') + '" role="status">' + escape(message) + '</p>' + hintPanel(hint) +
+    '<p class="game-message ' + (error ? 'warning' : '') + '" role="status">' + escape(message) + '</p>' + (atLive ? hintPanel(hint) : '') +
     (error && !human ? btn('Retry engine', 'retry-ai', { className: 'primary' }) : '') +
     '<div class="actions">' + (game.assist && game.hints !== false ? btn(icon('hint') + ' Hint', 'hint',
-      { disabled: !human || Boolean(task) || game.paused }) : '') +
-    (canTakeBack(game) ? btn(icon('undo') + ' Take back', 'undo', { disabled: playerMoveCount(game) === 0 }) : '') +
+      { disabled: !atLive || !human || Boolean(task) || game.paused }) : '') +
+    (canTakeBack(game) ? btn(icon('undo') + ' Take back', 'undo', { disabled: !atLive || playerMoveCount(game) === 0 }) : '') +
     (game.clock ? btn(game.paused ? 'Resume clock' : 'Pause clock', 'pause-clock') : '') +
     btn(icon('flip') + ' Flip board', 'live-flip') + btn(icon('flag') + ' Resign', 'resign', { className: 'quiet' }) + '</div>' +
-    (state.preferences.showMoveList ? '<h2 class="moves-title">Moves</h2>' + movesTable(live.history(), null) : '') +
+    (state.preferences.showMoveList ? '<h2 class="moves-title">Moves</h2>' + movesTable(live.history(), ply, 'live-ply') : '') +
     '</section></div>';
 }
 
-function movesTable(moves, selectedPly) {
+function movesTable(moves, selectedPly, action = 'review-ply') {
   if (!moves.length) return '<p class="muted small">Moves will appear here.</p>';
   const entry = (index) => {
     if (!moves[index]) return '<span></span>';
     if (selectedPly === null) return '<span class="move">' + escape(moves[index]) + '</span>';
-    return '<button type="button" class="move ' + (index + 1 === selectedPly ? 'current' : '') + '" data-action="review-ply" data-ply="' +
-      (index + 1) + '" aria-label="Move ' + (Math.floor(index / 2) + 1) + (index % 2 ? ' Black, ' : ' White, ') + escape(moves[index]) + '">' +
+    const current = index + 1 === selectedPly;
+    return '<button type="button" class="move ' + (current ? 'current' : '') + '" data-action="' + action + '" data-ply="' +
+      (index + 1) + '"' + (current ? ' aria-current="step"' : '') + ' aria-label="Move ' +
+      (Math.floor(index / 2) + 1) + (index % 2 ? ' Black, ' : ' White, ') + escape(moves[index]) + '">' +
       escape(moves[index]) + '</button>';
   };
   let rows = '';
@@ -437,7 +514,7 @@ function reviewScreen() {
     [['first', 'First position', 0], ['left', 'Previous position', playbackPosition - 1],
      ['right', 'Next position', playbackPosition + 1], ['last', 'Last position', playbackMax]]
       .map(([symbol, label, value]) => btn(icon(symbol), 'step', {
-        className: 'compact', attrs: 'aria-label="' + label + '" data-ply="' + value + '"',
+        className: 'compact', attrs: 'aria-label="' + label + '" data-ply="' + value + '" data-replay-control="' + symbol + '"',
         disabled: value === playbackPosition || value < 0 || value > playbackMax,
       })).join('') + '</div><div class="actions review-actions">' +
     btn(reviewReplay ? 'Pause replay' : 'Autoplay', 'autoplay', { disabled: playbackMax === 0, className: 'compact' }) +
@@ -834,7 +911,7 @@ function stopClock() {
 
 function clockIsRunning(game) {
   return screen === 'play' && game?.clock && !game.paused && foreground && !document.hidden &&
-    !root.querySelector('#dialog')?.open;
+    !(dialog.open && dialog.dataset.pauseClock === 'true');
 }
 
 function timeExpired() {
@@ -931,18 +1008,22 @@ function runTask(kind, work) {
 
 function navigate(destination) {
   const changed = screen !== destination;
+  const returning = screen === 'review' && destination === 'history';
   if (changed) {
+    if (screen === 'history') historyScroll = window.scrollY;
+    if (dialog.open) dialog.close();
     stopReplay();
     stopTask();
     if (noteSave) persist();
     if (clockSession) { stopClock(); persist(); }
   }
   screen = destination;
+  liveReplayPly = null;
   selected = null;
   hint = null;
   if (changed) error = null;
-  render();
-  if (changed) window.scrollTo(0, 0);
+  render(returning && returnToHistory ? '[data-action="open-review"][data-id="' + CSS.escape(returnToHistory) + '"]' : undefined);
+  if (changed) window.scrollTo(0, returning ? historyScroll : 0);
   if (screen === 'play') maybeAskOpponent();
 }
 
@@ -1009,7 +1090,7 @@ function maybeAskOpponent() {
 
 function askHint() {
   const game = state.active;
-  if (!game.assist || game.hints === false || game.paused || game.color !== live.turn()) return;
+  if (liveReplayPly !== null || !game.assist || game.hints === false || game.paused || game.color !== live.turn()) return;
   const mode = state.preferences.hintMode;
   void runTask('hint', async (signal) => {
     const styles = mode === 'single' ? { limit: 'depth 12' } : { limit: 'depth 11', lines: 2 };
@@ -1023,7 +1104,7 @@ function askHint() {
 
 function takeBack() {
   const game = state.active;
-  if (!canTakeBack(game) || !playerMoveCount(game)) return;
+  if (liveReplayPly !== null || !canTakeBack(game) || !playerMoveCount(game)) return;
   const humanPly = game.moves.findLastIndex((_, index) =>
     index >= (game.openingPly || 0) && index % 2 === (game.color === 'w' ? 0 : 1));
   stopTask();
@@ -1035,15 +1116,19 @@ function takeBack() {
 }
 
 function confirmAction(title, text, action, accept) {
-  const dialog = document.querySelector('#dialog');
-  dialog.innerHTML = '<h2>' + title + '</h2><p>' + text + '</p><div class="actions">' +
-    btn('Cancel', 'close-dialog', { className: 'quiet' }) + btn(accept, action, { className: 'primary' }) + '</div>';
+  stopReplay();
+  const playback = page.querySelector('[data-action="autoplay"]');
+  if (playback) playback.textContent = 'Autoplay';
+  dialog.dataset.pauseClock = String(action === 'confirm-resign');
+  dialog.innerHTML = '<h2 id="dialog-title">' + title + '</h2><p>' + text + '</p><div class="actions">' +
+    btn('Cancel', 'close-dialog', { className: 'quiet', attrs: 'autofocus' }) +
+    btn(accept, action, { className: 'primary' }) + '</div>';
   dialog.showModal();
 }
 
 function promotionDialog(moves, play) {
-  const dialog = document.querySelector('#dialog');
-  dialog.innerHTML = '<h2>Promote your pawn</h2><div class="promotion-options">' + moves.map((move) =>
+  delete dialog.dataset.pauseClock;
+  dialog.innerHTML = '<h2 id="dialog-title">Promote your pawn</h2><div class="promotion-options">' + moves.map((move) =>
     '<button type="button" aria-label="Promote to ' + ({ q: 'queen', r: 'rook', b: 'bishop', n: 'knight' })[move.promotion] +
     '" data-promotion="' + move.promotion + '">' + pieceImage(move.promotion, move.color) + '</button>').join('') +
     '</div>' + btn('Cancel', 'close-dialog', { className: 'quiet wide' });
@@ -1075,6 +1160,8 @@ function tapSquare(board, square, action, play) {
 
 function openReview(game) {
   stopReplay();
+  if (screen !== 'history') historyScroll = 0;
+  returnToHistory = game.id;
   review = { game, ply: game.moves.length, flipped: false, variation: null, line: null,
     step: 0, mistakesOnly: false, gradeFilter: 'all', evaluations: new Map() };
   navigate('review');
@@ -1248,8 +1335,8 @@ async function importData(file) {
 }
 
 function showTextFile(title, path) {
-  const dialog = root.querySelector('#dialog');
-  dialog.innerHTML = '<h2>' + title + '</h2><p></p><div class="actions">' +
+  delete dialog.dataset.pauseClock;
+  dialog.innerHTML = '<h2 id="dialog-title">' + title + '</h2><p></p><div class="actions">' +
     (path === 'privacy' ? btn('View online', 'privacy-link') : '') +
     btn('Done', 'close-dialog', { className: 'primary' }) + '</div>';
   dialog.showModal();
@@ -1263,6 +1350,7 @@ function setElo(elo) {
   state.settings.elo = limitElo(elo);
   root.querySelector('#elo-entry').value = state.settings.elo;
   root.querySelector('#elo-slider').value = state.settings.elo;
+  root.querySelector('#quickGame').value = currentQuickSetup(state.settings);
   for (const preset of root.querySelectorAll('[data-elo]')) {
     preset.setAttribute('aria-pressed', Number(preset.dataset.elo) === state.settings.elo);
   }
@@ -1292,7 +1380,7 @@ const actions = {
   'study-line': ({ move }) => playStudyMove(move),
   'study-load': loadStudyInput,
   'study-reset': () => confirmAction('Reset study board?', 'The current variation will be cleared. You can still open your saved positions.', 'confirm-study-reset', 'Reset board'),
-  'confirm-study-reset': () => { studyInput = ''; changeStudy({ fen: EMPTY_STUDY, moves: [] }); },
+  'confirm-study-reset': () => { dialog.close(); studyInput = ''; changeStudy({ fen: EMPTY_STUDY, moves: [] }); },
   'study-undo': () => changeStudy({ moves: state.study.moves.slice(0, -1) }),
   'study-flip': () => { state.study.flipped = !state.study.flipped; persist(); render(); },
   'study-save': saveStudyPosition,
@@ -1312,10 +1400,12 @@ const actions = {
     window.scrollTo(0, 0);
   },
   'live-square': ({ square }) => {
-    if (state.active.paused || live.turn() !== state.active.color) return;
+    if (liveReplayPly !== null || state.active.paused || live.turn() !== state.active.color) return;
     if (task?.kind === 'hint') stopTask();
     tapSquare(live, square, 'live-square', (move) => commitMove(move, true));
   },
+  'live-step': ({ ply, replayControl }) => showLivePly(Number(ply), replayControl),
+  'live-ply': ({ ply }) => showLivePly(Number(ply)),
   'live-flip': () => { state.active.flipped = !state.active.flipped; persist(); render(); },
   'retry-ai': () => { error = null; maybeAskOpponent(); },
   hint: askHint,
@@ -1338,10 +1428,10 @@ const actions = {
       actions['confirm-resign']();
       return;
     }
-    confirmAction('Resign this game?',  'The game will be recorded as a loss. You can review the moves you played.', 'confirm-resign', 'Resign');
+    confirmAction('Resign this game?', 'The game will be recorded as a loss. You can review the moves you played.', 'confirm-resign', 'Resign');
   },
-  'confirm-resign': () => { if (document.querySelector('#dialog').open) document.querySelector('#dialog').close(); ended({ winner: opposite(state.active.color), reason: 'Resignation' }); },
-  'close-dialog': () => { document.querySelector('#dialog').close(); syncClock(); maybeAskOpponent(); },
+  'confirm-resign': () => { if (dialog.open) dialog.close(); ended({ winner: opposite(state.active.color), reason: 'Resignation' }); },
+  'close-dialog': () => { dialog.close(); syncClock(); maybeAskOpponent(); },
   'open-review': ({ id }) => openReview(state.history.find((game) => game.id === id)),
   rematch: () => {
     if (state.active) confirmAction('Start a rematch?', 'This replaces your unfinished practice game.', 'confirm-rematch', 'Start rematch');
@@ -1384,6 +1474,7 @@ const actions = {
   'export-backup': () => shareText(createBackup(state), 'ChessIos-backup.json', 'application/json'),
   'clear-data': () => confirmAction('Clear saved data?', 'This removes your games, current practice game, and preferences from this device.', 'confirm-clear-data', 'Clear data'),
   'confirm-clear-data': () => {
+    dialog.close();
     stopTask();
     stopClock();
     Object.assign(state, initialState());
@@ -1437,9 +1528,7 @@ root.addEventListener('change', (event) => {
     const { elo, timeControl, opening, assist } = QUICK_GAMES[target.value];
     Object.assign(state.settings, { elo, timeControl, opening, assist, legalMoves: true, hints: true, takebacks: true });
     persist();
-    const choice = target.value;
     render('#quickGame');
-    root.querySelector('#quickGame').value = choice;
   }
   if (target.dataset.group === 'game') {
     expandedSetup = root.querySelector('#setup-help').open;
@@ -1448,7 +1537,10 @@ root.addEventListener('change', (event) => {
     else Object.assign(state.settings, trainingSettings({ ...state.settings, [target.id]: value }));
     persist();
     if (target.id === 'timeControl' || target.id === 'assist') render('#' + target.id);
-    else if (target.type === 'number') target.value = state.settings[target.id];
+    else {
+      if (target.type === 'number') target.value = state.settings[target.id];
+      root.querySelector('#quickGame').value = currentQuickSetup(state.settings);
+    }
   }
   if (target.dataset.group === 'preferences') {
     const value = target.type === 'checkbox' ? target.checked : target.value;
@@ -1494,6 +1586,8 @@ function resetFilters() {
   bookmarkName = '';
   historyFilters = { color: 'all', clock: 'all', favorite: false, sort: 'recent', text: '' };
   resultFilter = 'all';
+  historyScroll = 0;
+  returnToHistory = null;
   practiceFilter = 'all';
 }
 
@@ -1503,9 +1597,10 @@ document.addEventListener('keydown', (event) => {
     render('#history-search');
     return;
   }
-  if (screen !== 'review' || root.querySelector('#dialog')?.open ||
+  if (event.defaultPrevented || dialog.open || !['review', 'play'].includes(screen) ||
+      event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
       !['ArrowLeft', 'ArrowRight'].includes(event.key) || /^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
-  const control = root.querySelector('[aria-label="' + (event.key === 'ArrowLeft' ? 'Previous position' : 'Next position') + '"]');
+  const control = page.querySelector('[aria-label="' + (event.key === 'ArrowLeft' ? 'Previous position' : 'Next position') + '"]');
   if (control && !control.disabled) {
     event.preventDefault();
     control.click();

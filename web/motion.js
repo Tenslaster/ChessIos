@@ -3,6 +3,11 @@ import { pieceImage } from './pieces.js';
 
 export const MOVE_DURATION = 210;
 
+// A null cursor follows the live game, including moves made while browsing history.
+export function replayCursor(ply, moveCount) {
+  return Number.isInteger(ply) && ply < moveCount ? Math.max(0, ply) : null;
+}
+
 export function adjacentMove(previous, current) {
   if (!previous || !current || previous.id !== current.id || previous.color !== current.color) return null;
   const forward = current.moves.length === previous.moves.length + 1;

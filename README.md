@@ -24,7 +24,7 @@ Smart coaching offers a second hint when the engine finds a viable alternative. 
 
 ## More ways to play and study
 
-- **Play** has 33 starting positions including the normal start, 15 clock choices including untimed and custom, and eight quick setups. Pick a setup to load its settings, then adjust anything you want before starting. You can flip the board during a game.
+- **Play** has 33 starting positions including the normal start, 15 clock choices including untimed and custom, and eight quick setups. Pick a setup to load its settings, then adjust anything you want before starting. You can flip the board during a game. Use the arrows below the board or tap a move in the live move list to replay the game. The **Live** button returns to the latest position. The AI and any running clock continue while you browse.
 - **Practice → Browse puzzles** has 30 original forced mates in one or two. Filter by theme, length, or solved status. Try the daily puzzle, build a streak, or choose a surprise puzzle. Every legal forcing solution is accepted.
 - **Study** opens FEN positions or a single pasted PGN game. Explore moves for either side, compare up to three Stockfish lines, save named positions, and share the current FEN or variation as PGN.
 - **History** can search by opening, Elo, date, or note. Filter and sort games, mark favorites, and write notes in review. Move-grade filters, autoplay, and buttons for the next or biggest mistake help you review longer games.

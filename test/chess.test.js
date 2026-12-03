@@ -6,7 +6,7 @@ import { Chess, boardAt, finish, gradeMove, makePgn, newGame, outcome, precision
 import { ChessEngine, chooseOpponentMove, parseInfo, playingStyle, positionCommand } from '../web/engine.js';
 import { analyzeMove, explanation } from '../web/review.js';
 import { evaluationDisplay, positionEvaluation, whiteEvaluation } from '../web/evaluation.js';
-import { adjacentMove, movementSquares } from '../web/motion.js';
+import { adjacentMove, movementSquares, replayCursor } from '../web/motion.js';
 import { OPENINGS, QUICK_GAMES, TIME_CONTROLS, preferences, canTakeBack, clockText, firstPlayerPly, playerMoveCount, remainingTime } from '../web/options.js';
 import { hintIdeas } from '../web/coach.js';
 import { createBackup, mergeBackup } from '../web/backup.js';
@@ -293,4 +293,17 @@ test('backups merge puzzle records and named study positions without duplicates'
   assert.deepEqual(merged.puzzles.days, [daily]);
   assert.equal(merged.study.bookmarks[0].title, 'Practice');
   assert.equal(mergeBackup(merged, createBackup(incoming)).state.study.bookmarks.length, 1);
+});
+
+test('in-game replay stays anchored to an older position as the opponent adds a move', () => {
+  const moves = ['e2e4', 'd7d5'];
+  const cursor = replayCursor(moves.length - 1, moves.length);
+  assert.equal(cursor, 1);
+  moves.push('e4d5');
+  assert.equal(replayCursor(cursor, moves.length), 1);
+  assert.equal(boardAt(moves, cursor).get('d7').type, 'p');
+  assert.equal(boardAt(moves).get('d5').color, 'w');
+  assert.equal(replayCursor(moves.length, moves.length), null);
+  assert.equal(replayCursor(0, moves.length), 0);
+  assert.equal(replayCursor(0, 0), null);
 });

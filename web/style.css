@@ -200,7 +200,7 @@ progress { accent-color: var(--accent); width: 100%; margin: 5px 0; }
 .scoring { margin-top: 9px; }
 .scoring summary { cursor: pointer; }
 
-dialog { color: #f6f3ee; background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 15px; width: min(360px, calc(100% - 40px)); }
+dialog { color: #f6f3ee; background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 15px; width: min(360px, calc(100% - 40px)); max-height: min(90dvh, 600px); overflow: auto; }
 dialog::backdrop { background: #08060caa; }
 dialog p { margin: 8px 0; color: var(--muted); font-size: .84rem; }
 dialog .actions { justify-content: flex-end; }
@@ -253,6 +253,11 @@ dialog .actions { justify-content: flex-end; }
 .theme-sand .square.light { --sq: #f3e0bc; --label: #62412c; }
 .theme-sand .square.dark { --sq: #bd8d65; --label: #fff9ea; }
 dialog .document { white-space: pre-wrap; max-height: 53dvh; overflow: auto; overflow-wrap: anywhere; }
+
+.live-replay { margin-top: 8px; }
+.live-replay-status { display: flex; align-items: baseline; gap: 7px; min-height: 24px; color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; }
+.live-replay-buttons .button { min-height: 44px; }
+.live-replay p { margin-top: 4px; }
 
 .tabs-inner { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .activity-cards, .history-controls, .study-library { margin: 10px 0; }
