@@ -222,3 +222,34 @@ dialog .actions { justify-content: flex-end; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; }
 }
+
+.tabs-inner { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.game-options { margin-top: 16px; }
+.option-grid, .settings-grid { display: grid; gap: 12px; }
+.option-grid { grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); }
+.settings-grid { grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
+.settings-card :is(h2, p, .option-grid) { margin-bottom: 12px; }
+.theme-preview { width: min(190px, 100%); margin: 12px auto; }
+.option-field { min-width: 0; display: grid; gap: 5px; margin: 6px 0; }
+.option-field > strong { font-size: .78rem; }
+.option-field :is(select, input) { width: 100%; min-height: 40px; padding: 6px; border: 1px solid var(--border); border-radius: 7px; background: var(--raised); color: inherit; font: inherit; font-size: 1rem; }
+.page-heading > .option-field, .list > .option-field { max-width: 230px; }
+#setup-help { margin: 13px 0; font-size: .84rem; }
+#setup-help summary { color: var(--accent); cursor: pointer; padding: 5px 0; }
+.clock { background: #222a35; min-width: 62px; text-align: center; padding: 6px; font-variant-numeric: tabular-nums; font-weight: 730; border-radius: 6px; margin-left: auto; }
+.clock.running { background: #413456; color: #f6eaff; }
+.clock.low { color: var(--bad); }
+.player .clock + .turn-light { margin-left: 6px; }
+.square:disabled { opacity: 1; }
+.hint-cards { display: grid; gap: 5px; margin-bottom: 9px; }
+.hint-card p { margin: 5px 0; }
+.file-button { position: relative; }
+.file-button input { opacity: 0; position: absolute; inset: 0; width: 100%; cursor: pointer; }
+.file-button:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.theme-sage .square.light { --sq: #dce2bd; --label: #40543e; }
+.theme-sage .square.dark { --sq: #758d65; --label: #fff7db; }
+.theme-slate .square.light { --sq: #dbe2ec; --label: #2f445f; }
+.theme-slate .square.dark { --sq: #6f85a1; --label: #f4f9ff; }
+.theme-sand .square.light { --sq: #f3e0bc; --label: #62412c; }
+.theme-sand .square.dark { --sq: #bd8d65; --label: #fff9ea; }
+dialog .document { white-space: pre-wrap; max-height: 53dvh; overflow: auto; overflow-wrap: anywhere; }

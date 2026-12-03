@@ -1,12 +1,16 @@
 import {
   Chess, MAX_ELO, MIN_ELO, REVIEW_VERSION, boardAt, colorName, finish, limitElo, makePgn, newGame,
-  opposite, outcome, practiceQueue, precision, restore, resultLabel, uci, winChance,
+  initialState, opposite, outcome, practiceQueue, precision, restore, resultLabel, uci, winChance,
 } from './model.js';
 import { ChessEngine, chooseOpponentMove, playingStyle, positionCommand } from './engine.js';
 import { drawBoard, pieceImage } from './board.js';
-import { analyzeMove, evaluationFromPlayer, explanation, hintStyle } from './review.js';
+import { analyzeMove, evaluationFromPlayer, explanation } from './review.js';
 import { evaluationDisplay, positionEvaluation, whiteEvaluation } from './evaluation.js';
 import { adjacentMove, playMotion } from './motion.js';
+import { HINT_MODES, OPENINGS, THEMES, TIME_CONTROLS, canTakeBack, clockText, firstPlayerPly,
+  playerMoveCount, preferences, remainingTime, trainingSettings } from './options.js';
+import { hintIdeas } from './coach.js';
+import { createBackup, MAX_BACKUP_BYTES, mergeBackup } from './backup.js';
 
 const root = document.querySelector('#app');
 const storageKey = 'chessios.v1';
@@ -34,6 +38,11 @@ let boardView;
 let renderedBoard;
 let movement;
 let evaluationRequest;
+let clockSession;
+let foreground = true;
+let expandedSetup = false;
+let resultFilter = 'all';
+let practiceFilter = 'all';
 
 try {
   if (state.active) live = boardAt(state.active.moves);
@@ -43,7 +52,10 @@ try {
 
 function persist() {
   try {
-    const json = JSON.stringify(state);
+    const snapshot = clockSession
+      ? { ...state, active: { ...state.active, clock: { ...state.active.clock,
+        [clockSession.color]: clockMilliseconds(clockSession.color) } } } : state;
+    const json = JSON.stringify(snapshot);
     if (native) native.postMessage({ action: 'save', text: json });
     else localStorage.setItem(storageKey, json);
     saveError = '';
@@ -81,6 +93,7 @@ const icons = {
   undo: '<path d="M3 13h11a5 5 0 0 1 0 10M3 13l5-5m-5 5 5 5" transform="translate(0 -3)"/>',
   flag: '<path d="M5 21V4m0 1c4-4 9 4 14 0v9c-5 4-10-4-14 0"/>',
   share: '<path d="M12 15V3m-4 4 4-4 4 4m3 5v8H5v-8"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M9 3l-1 3-3 1-2 3 2 2-1 3 2 3 3-1 3 3 3-2 3 1 2-3-1-3 2-2-2-3-3-1-1-3z"/>',
   flip: '<path d="M4 7h15m-4-4 4 4-4 4m5 6H5m4 4-4-4 4-4"/>',
 };
 const icon = (kind) => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">' + icons[kind] + '</svg>';
@@ -88,7 +101,7 @@ const openingPreview = new Chess();
 for (const move of ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5']) openingPreview.move(move);
 
 function boardOptions(board, color, extra = {}) {
-  return { color, inCheck: board.isCheck(), ...extra };
+  return { color, inCheck: board.isCheck(), muted: !state.preferences.coordinates, ...extra };
 }
 
 function displayBoard(board, id, moves, options) {
@@ -103,10 +116,10 @@ function activeTab() {
 }
 
 function layout(body) {
-  const tabs = [['play', 'Play'], ['history', 'History'], ['train', 'Practice']];
+  const tabs = [['play', 'Play'], ['history', 'History'], ['train', 'Practice'], ['settings', 'Settings']];
   return '<div class="shell"><header class="topbar"><div class="topbar-inner"><button type="button" class="brand" data-action="play" aria-label="ChessIos home">' +
     '<span class="brand-mark">♞</span><span>Chess<span class="brand-accent">Ios</span></span></button>' +
-    '<span class="offline"><span></span>Offline</span></div></header><main id="content">' +
+    '<span class="offline"><span></span>On-device AI</span></div></header><main id="content">' +
     (saveError ? '<p class="feedback warning" role="alert">' + escape(saveError) + '</p>' : '') +
     body + '</main><nav class="tabs" aria-label="Main navigation"><div class="tabs-inner">' +
     tabs.map(([id, label]) => '<button type="button" data-action="' + id + '" ' +
@@ -116,10 +129,11 @@ function layout(body) {
 }
 
 function render(focus) {
-  const pages = { play: state.active ? gameScreen : setupScreen, history: historyScreen, review: reviewScreen, train: trainScreen, drill: drillScreen };
+  const pages = { play: state.active ? gameScreen : setupScreen, history: historyScreen, review: reviewScreen, train: trainScreen, drill: drillScreen, settings: settingsScreen };
   const oldShare = root.querySelector('.eval-fill')?.style.height;
   const oldTop = root.querySelector('.eval-track')?.dataset.top;
   boardView = null;
+  root.className = 'theme-' + state.preferences.theme;
   root.innerHTML = layout(pages[screen]());
   const transition = adjacentMove(renderedBoard, boardView);
   const samePosition = boardView && renderedBoard?.id === boardView.id &&
@@ -127,8 +141,9 @@ function render(focus) {
   if (transition) movement = { ...transition, started: performance.now() };
   else if (!samePosition) movement = null;
   renderedBoard = boardView;
-  if (movement) playMotion(root.querySelector('.board'), movement);
+  if (movement && state.preferences.animation) playMotion(root.querySelector('.board'), movement);
   refreshEvaluation(oldTop, oldShare);
+  syncClock();
   if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
 }
 
@@ -144,8 +159,63 @@ function announce(text) {
   }, 2600);
 }
 
+function selectField(label, id, options, value, group) {
+  return '<label class="option-field" for="' + id + '"><strong>' + label + '</strong><select id="' + id +
+    '" data-group="' + group + '">' + Object.entries(options).map(([key, option]) =>
+      '<option value="' + key + '"' + (String(value) === key ? ' selected' : '') + '>' +
+      (typeof option === 'string' ? option : option.name) + '</option>').join('') + '</select></label>';
+}
+
+function toggleField(label, id, checked, group, description = '') {
+  return '<label class="toggle"><span><strong>' + label + '</strong>' +
+    (description ? '<small>' + description + '</small>' : '') + '</span>' +
+    '<input id="' + id + '" data-group="' + group + '" type="checkbox"' + (checked ? ' checked' : '') +
+    '><span class="switch" aria-hidden="true"></span></label>';
+}
+
+function numberField(label, id, value, min, max) {
+  return '<label class="option-field" for="' + id + '"><strong>' + label + '</strong><input id="' + id +
+    '" data-group="game" type="number" inputmode="numeric" min="' + min + '" max="' + max +
+    '" value="' + value + '"></label>';
+}
+
+function gameOptions(settings) {
+  return '<div class="option-grid game-options">' +
+    selectField('Time control', 'timeControl', TIME_CONTROLS, settings.timeControl, 'game') +
+    selectField('Opening', 'opening', OPENINGS, settings.opening, 'game') +
+    (settings.timeControl === 'custom' ? numberField('Minutes per side', 'minutes', settings.minutes, 1, 90) +
+      numberField('Seconds added per move', 'increment', settings.increment, 0, 60) : '') +
+    '</div><details id="setup-help"' + (expandedSetup ? ' open' : '') + '><summary>Training options</summary>' +
+    toggleField('Training help', 'assist', settings.assist, 'game', 'Use the selected help during this game.') +
+    (settings.assist ? toggleField('Show legal destinations', 'legalMoves', settings.legalMoves, 'game') +
+      toggleField('Allow hints', 'hints', settings.hints, 'game') +
+      toggleField('Allow takebacks', 'takebacks', settings.takebacks, 'game', 'Available in untimed games.') : '') + '</details>';
+}
+
+function settingsScreen() {
+  const config = state.preferences;
+  return '<div class="page-heading"><h1>Settings</h1><p>Make ChessIos work the way you want to play.</p></div>' +
+    '<div class="settings-grid"><section class="panel settings-card"><h2>Board</h2>' +
+    '<div class="option-grid">' + selectField('Board theme', 'theme', THEMES, config.theme, 'preferences') + '</div>' +
+    '<div class="theme-preview">' + drawBoard(openingPreview, { muted: !config.coordinates, preview: true }) + '</div>' +
+    toggleField('Coordinates', 'coordinates', config.coordinates, 'preferences') +
+    toggleField('Piece animations', 'animation', config.animation, 'preferences') +
+    (native ? toggleField('Move haptics', 'haptics', config.haptics, 'preferences') : '') + '</section>' +
+    '<section class="panel settings-card"><h2>Coaching</h2><div class="option-grid">' +
+    selectField('Hint choices', 'hintMode', HINT_MODES, config.hintMode, 'preferences') +
+    selectField('New review depth', 'reviewDepth', {13: 'Standard', 15: 'Deep'}, config.reviewDepth, 'preferences') +
+    '</div>' + toggleField('Review completed games automatically', 'autoReview', config.autoReview, 'preferences') + '</section>' +
+    '<section class="panel settings-card"><h2>Saved data</h2><p class="muted small">Keep a backup of your games, progress, and settings in Files.</p>' +
+    '<div class="actions">' + btn(icon('share') + ' Export backup', 'export-backup') +
+    '<label class="button file-button">Import backup<input type="file" id="backup-file" accept=".json,application/json"></label></div>' +
+    btn('Clear saved data', 'clear-data', { className: 'quiet' }) +
+    '</section><section class="panel settings-card"><h2>About ChessIos</h2><p class="muted small">Offline chess against Stockfish. Version ' +
+    escape(window.chessIosBuildVersion || '1.1.0') + '.</p>' +
+    '<div class="actions">' + btn('Privacy policy', 'privacy') + btn('Licenses', 'licenses') + '</div></section></div>';
+}
+
 function setupScreen() {
-  const { elo, side, assist } = state.settings;
+  const { elo, side } = state.settings;
   const sides = [['w', 'White'], ['b', 'Black'], ['random', 'Random']];
   return '<section class="welcome"><div><h1>Play the engine.</h1><p>Set the challenge, play a game, and learn from your moves.</p></div>' +
     '<div class="hero-board">' + drawBoard(openingPreview, { muted: true, preview: true }) + '</div></section>' +
@@ -162,32 +232,57 @@ function setupScreen() {
     '<div class="presets" aria-label="Elo presets">' + [600, 1000, 1400, 1800, 2200, 2600].map((value) =>
       '<button type="button" data-action="elo-preset" data-elo="' + value + '" aria-pressed="' + (elo === value) +
       '">' + fontNumber(value) + '</button>').join('') + '</div><p class="muted small">Approximate playing strength.</p></div></div>' +
-    '<label class="toggle"><span><strong>Training help</strong><small>Show legal moves and enable hints and takebacks.</small></span>' +
-    '<input id="assist" type="checkbox" ' + (assist ? 'checked' : '') + '><span class="switch" aria-hidden="true"></span></label>' +
-    btn('Start game ' + icon('arrow'), 'start', { className: 'primary wide' }) + '</section>';
+    gameOptions(state.settings) + btn('Start game ' + icon('arrow'), 'start', { className: 'primary wide' }) + '</section>';
+}
+
+function clockBadge(game, color, label) {
+  if (!game.clock) return '';
+  return '<span class="clock" data-clock="' + color + '" aria-label="' + label + ' time remaining">' +
+    clockText(clockMilliseconds(color)) + '</span>';
+}
+
+function hintPanel(current) {
+  if (!current) return '';
+  const { ideas, revealed, index } = current;
+  if (!revealed) {
+    const sources = [...new Set(ideas.map(({ move }) => '<strong>' + move.slice(0, 2) + '</strong>'))].join(' or ');
+    return '<div class="feedback">Consider the piece on ' + sources + ' ' +
+      btn(ideas.length === 2 ? 'Show both ideas' : 'Show idea', 'reveal-hint', { className: 'quiet compact' }) + '</div>';
+  }
+  return '<div class="hint-cards">' + ideas.map((idea, item) =>
+    '<div class="feedback hint-card"><strong>' + (item === 0 ? 'Best idea' : 'Alternative') + ' · ' + escape(idea.san) +
+    '</strong><p>' + escape(idea.advice) + '</p>' +
+    btn('Highlight ' + escape(idea.san), 'show-hint', { className: 'quiet compact',
+      attrs: 'data-index="' + item + '" aria-pressed="' + (item === index) + '"' }) + '</div>').join('') + '</div>';
 }
 
 function gameScreen() {
   const game = state.active;
   const human = live.turn() === game.color;
   const last = live.history({ verbose: true }).at(-1);
-  const legal = selected && game.assist ? live.moves({ square: selected, verbose: true }) : [];
-  const message = error || (task?.kind === 'ai' || !human ? 'Stockfish is thinking…' :
-    task?.kind === 'hint' ? 'Finding a hint…' : live.isCheck() ? 'You’re in check' : 'Your move');
-  return '<div class="game-layout"><section class="board-panel"><div class="player">' +
-    '<span class="avatar ai">♞</span><div><strong>Stockfish</strong><small>' + fontNumber(game.elo) + ' Elo · ' +
-    colorName(opposite(game.color)) + '</small></div>' + (!human ? '<span class="turn-light" aria-label="Stockfish to move"></span>' : '') + '</div>' +
-    displayBoard(live, game.id, game.moves, boardOptions(live, game.color, { action: 'live-square', selected, legal, last, hint: hint && (hint.revealed ? hint.move : hint.move.slice(0, 2)) })) +
-    '<div class="player self"><span class="avatar user">' + pieceImage('k', game.color) +
-    '</span><div><strong>You</strong><small>' + colorName(game.color) + '</small></div>' +
-    (human ? '<span class="turn-light" aria-label="You to move"></span>' : '') + '</div></section>' +
-    '<section class="panel game-details"><h1>Practice game</h1><p class="game-message ' + (error ? 'warning' : '') + '" role="status">' +
-    escape(message) + '</p>' + (hint ? '<p class="feedback">' +
-      (hint.revealed ? 'Try <strong>' + escape(hint.san) + '</strong>.' : 'Consider the piece on <strong>' + hint.move.slice(0, 2) + '</strong>.') +
-      (hint.revealed ? '' : ' ' + btn('Show move', 'reveal-hint', { className: 'quiet compact' })) + '</p>' : '') +
+  const legal = selected && game.assist && game.legalMoves !== false ? live.moves({ square: selected, verbose: true }) : [];
+  const selectedIdea = hint?.ideas[hint.index];
+  const hintSquares = hint && (hint.revealed
+    ? [selectedIdea.move.slice(0, 2), selectedIdea.move.slice(2, 4)]
+    : hint.ideas.map(({ move }) => move.slice(0, 2)));
+  const message = error || (game.paused ? 'Clock paused' : task?.kind === 'ai' || !human ? 'Stockfish is thinking…' :
+    task?.kind === 'hint' ? 'Finding coaching ideas…' : live.isCheck() ? 'You’re in check' : 'Your move');
+  const player = (color, bot) => '<div class="player' + (bot ? '' : ' self') + '"><span class="avatar ' +
+    (bot ? 'ai">♞' : 'user">' + pieceImage('k', color)) + '</span><div><strong>' + (bot ? 'Stockfish' : 'You') +
+    '</strong><small>' + (bot ? fontNumber(game.elo) + ' Elo · ' : '') + colorName(color) + '</small></div>' +
+    clockBadge(game, color, bot ? 'Stockfish' : 'Your') + (live.turn() === color && !game.paused ?
+      '<span class="turn-light" aria-label="' + (bot ? 'Stockfish' : 'You') + ' to move"></span>' : '') + '</div>';
+  return '<div class="game-layout"><section class="board-panel">' + player(opposite(game.color), true) +
+    displayBoard(live, game.id, game.moves, boardOptions(live, game.color, {
+      action: 'live-square', selected, legal, last, hintSquares, disabled: game.paused,
+    })) + player(game.color, false) + '</section>' +
+    '<section class="panel game-details"><h1>' + (game.openingPly ? OPENINGS[game.opening].name : 'Practice game') + '</h1>' +
+    '<p class="game-message ' + (error ? 'warning' : '') + '" role="status">' + escape(message) + '</p>' + hintPanel(hint) +
     (error && !human ? btn('Retry engine', 'retry-ai', { className: 'primary' }) : '') +
-    '<div class="actions">' + (game.assist ? btn(icon('hint') + ' Hint', 'hint', { disabled: !human || Boolean(task) }) +
-      btn(icon('undo') + ' Take back', 'undo', { disabled: !game.moves.some((_, index) => index % 2 === (game.color === 'w' ? 0 : 1)) }) : '') +
+    '<div class="actions">' + (game.assist && game.hints !== false ? btn(icon('hint') + ' Hint', 'hint',
+      { disabled: !human || Boolean(task) || game.paused }) : '') +
+    (canTakeBack(game) ? btn(icon('undo') + ' Take back', 'undo', { disabled: playerMoveCount(game) === 0 }) : '') +
+    (game.clock ? btn(game.paused ? 'Resume clock' : 'Pause clock', 'pause-clock') : '') +
     btn(icon('flag') + ' Resign', 'resign', { className: 'quiet' }) + '</div>' +
     '<h2 class="moves-title">Moves</h2>' + movesTable(live.history(), null) + '</section></div>';
 }
@@ -209,7 +304,7 @@ function movesTable(moves, selectedPly) {
 }
 
 function historyScreen() {
-  const { history } = state;
+  const history = state.history.filter((game) => resultFilter === 'all' || resultLabel(game).toLowerCase() === resultFilter);
   const reviewed = history.filter((game) => game.review?.complete && Number.isFinite(game.review.precision));
   const recent = reviewed.slice(0, 10).reverse();
   const wins = history.filter((game) => resultLabel(game) === 'Win').length;
@@ -218,7 +313,8 @@ function historyScreen() {
     ' reviewed games, oldest to newest: ' + recent.map((game) => percent(game.review.precision)).join(', ') + '">' +
     recent.map((game) => '<div title="' + percent(game.review.precision, 1) + '" style="--score:' + Math.round(game.review.precision) + '%"></div>').join('') +
     '</div>' : '<p class="muted small">Review a completed game to see your precision trend.</p>';
-  return '<div class="page-heading"><h1>Game history</h1><p>See how your decisions improve across games.</p></div>' +
+  return '<div class="page-heading"><h1>Game history</h1>' +
+    selectField('Show', 'resultFilter', {all: 'All results', win: 'Wins', loss: 'Losses', draw: 'Draws'}, resultFilter, 'filter') + '</div>' +
     '<div class="summary-grid"><div class="panel stat"><span>Games</span><strong>' + history.length + '</strong></div>' +
     '<div class="panel stat"><span>Wins</span><strong>' + wins + '</strong></div>' +
     '<div class="panel stat"><span>Recent precision</span><strong>' + percent(average) + '</strong></div></div>' +
@@ -228,10 +324,11 @@ function historyScreen() {
       const result = resultLabel(game);
       return '<button type="button" class="list-row" data-action="open-review" data-id="' + escape(game.id) + '">' +
         '<span class="list-main"><strong>AI ' + fontNumber(game.elo) + ' · ' + colorName(game.color) + '</strong><small>' +
-        escape(date(game.endedAt)) + ' · ' + gameLength(game) + ' moves</small></span><span class="list-end">' +
+        escape(date(game.endedAt)) + ' · ' + gameLength(game) + ' moves' +
+        (game.openingPly ? ' · ' + OPENINGS[game.opening].name : '') + '</small></span><span class="list-end">' +
         badge(result, result.toLowerCase()) + '<small>' +
         (game.review?.complete ? percent(game.review.precision, 1) : 'Review') + '</small></span>' + icon('right') + '</button>';
-    }).join('') : '<p class="empty">Your completed games will appear here.</p>') + '</section>';
+    }).join('') : '<p class="empty">No completed games match this view.</p>') + '</section>';
 }
 
 function reviewScreen() {
@@ -249,7 +346,7 @@ function reviewScreen() {
   const orientation = flipped ? opposite(game.color) : game.color;
   const reviewData = game.review;
   const rows = reviewData?.rows || [];
-  const total = game.moves.filter((_, index) => index % 2 === (game.color === 'w' ? 0 : 1)).length;
+  const total = playerMoveCount(game);
   const selectedRow = variation || rows.find((row) => row.ply + 1 === ply);
   const displayed = mistakesOnly ? rows.filter((row) => row.loss >= 0.04) : rows;
   const busy = task?.kind === 'review';
@@ -376,7 +473,8 @@ function refreshEvaluation(oldTop, oldShare) {
 function trainScreen() {
   const queue = practiceQueue(state.history, state.drills);
   const remaining = queue.filter((item) => !item.mastered);
-  const rows = queue.map((item) => '<button type="button" class="list-row" data-action="open-drill" data-key="' + escape(item.key) + '">' +
+  const visible = queue.filter((item) => practiceFilter === 'all' || item.mastered === (practiceFilter === 'mastered'));
+  const rows = visible.map((item) => '<button type="button" class="list-row" data-action="open-drill" data-key="' + escape(item.key) + '">' +
     '<span class="list-main"><strong>Find a better move</strong><small>' + colorName(item.game.color) + ' · Move ' +
     (Math.floor(item.row.ply / 2) + 1) + ' · AI ' + fontNumber(item.game.elo) + '</small></span><span class="list-end">' +
     badge(item.mastered ? 'Mastered' : item.row.label, item.mastered ? 'win' : item.row.label.toLowerCase()) +
@@ -386,7 +484,9 @@ function trainScreen() {
     '</strong></div><div class="panel stat"><span>Mastered</span><strong>' + (queue.length - remaining.length) + '</strong></div></div>' +
     '<section class="panel list"><h2>Your positions</h2>' +
     (remaining.length ? btn('Start next position ' + icon('arrow'), 'next-drill', { className: 'primary wide' }) : '') +
-    (queue.length ? rows : '<p class="empty">Complete a game review to build a practice set from your mistakes.</p>') + '</section>';
+    selectField('Show', 'practiceFilter', {all: 'All positions', todo: 'To practice', mastered: 'Mastered'}, practiceFilter, 'filter') +
+    (queue.length ? rows || '<p class="empty">No positions match this view.</p>' :
+      '<p class="empty">Complete a game review to build a practice set from your mistakes.</p>') + '</section>';
 }
 
 function drillScreen() {
@@ -413,8 +513,88 @@ function drillScreen() {
       escape(row.bestLine.slice(0, 5).join(' ')) + '</strong></div>' : '') +
     '<div class="actions">' + (status !== 'solved' ? btn(icon('hint') + ' Hint', 'drill-hint', { disabled: status === 'checking' || revealed }) +
       btn('Show solution', 'drill-reveal', { disabled: status === 'checking' }) :
-      btn('Next position ' + icon('arrow'), 'next-drill', { className: 'primary' })) + '</div></section></div>';
+      btn('Next position ' + icon('arrow'), 'next-drill', { className: 'primary' }) +
+      btn('Retry position', 'retry-drill')) + '</div></section></div>';
 }
+
+function clockMilliseconds(color, now = performance.now()) {
+  const game = state.active;
+  const elapsed = clockSession?.color === color ? now - clockSession.started : 0;
+  return remainingTime(game.clock, color, elapsed);
+}
+
+function stopClock() {
+  if (!clockSession) return;
+  clearInterval(clockSession.interval);
+  const { color, game, started } = clockSession;
+  game.clock[color] = remainingTime(game.clock, color, performance.now() - started);
+  clockSession = null;
+}
+
+function clockIsRunning(game) {
+  return screen === 'play' && game?.clock && !game.paused && foreground && !document.hidden &&
+    !root.querySelector('#dialog')?.open;
+}
+
+function timeExpired() {
+  const game = state.active;
+  const color = live.turn();
+  if (!game?.clock || clockMilliseconds(color) > 0) return false;
+  const opponent = opposite(color);
+  const canMate = live.board().flat().some((piece) => piece?.color === opponent && piece.type !== 'k');
+  ended({ winner: canMate ? opponent : null, reason: canMate ? 'Time expired' : 'Time expired · bare king' });
+  return true;
+}
+
+function paintClock() {
+  if (!state.active?.clock) return;
+  for (const label of root.querySelectorAll('[data-clock]')) {
+    const color = label.dataset.clock;
+    const remaining = clockMilliseconds(color);
+    label.textContent = clockText(remaining);
+    label.classList.toggle('running', clockSession?.color === color);
+    label.classList.toggle('low', remaining <= 10_000);
+  }
+}
+
+function syncClock() {
+  const game = state.active;
+  if (!clockIsRunning(game)) {
+    const running = Boolean(clockSession);
+    stopClock();
+    if (running) persist();
+    paintClock();
+    return;
+  }
+  if (!clockSession) {
+    const now = performance.now();
+    clockSession = { game, color: live.turn(), started: now, savedAt: now, interval: setInterval(() => {
+      if (timeExpired()) return;
+      paintClock();
+      const current = performance.now();
+      if (current - clockSession.savedAt >= 3000) {
+        clockSession.savedAt = current;
+        persist();
+      }
+    }, 150) };
+  }
+  paintClock();
+}
+
+function setForeground(value) {
+  foreground = value;
+  if ((!value || document.hidden) && screen === 'play') stopTask();
+  syncClock();
+  if (value && !document.hidden && screen === 'play') {
+    paintClock();
+    maybeAskOpponent();
+  }
+}
+
+window.chessIosSetForeground = setForeground;
+document.addEventListener('visibilitychange', () => setForeground(foreground));
+window.addEventListener('pagehide', () => setForeground(false));
+window.addEventListener('pageshow', () => setForeground(true));
 
 function stopTask() {
   if (!task) return;
@@ -445,7 +625,10 @@ function runTask(kind, work) {
 
 function navigate(destination) {
   const changed = screen !== destination;
-  if (changed) stopTask();
+  if (changed) {
+    stopTask();
+    if (clockSession) { stopClock(); persist(); }
+  }
   screen = destination;
   selected = null;
   hint = null;
@@ -457,26 +640,33 @@ function navigate(destination) {
 
 function begin(settings) {
   stopTask();
+  stopClock();
   state.active = newGame(settings);
-  live = new Chess();
+  live = boardAt(state.active.moves);
   error = null;
   persist();
   navigate('play');
 }
 
 function ended(result) {
+  stopClock();
   stopTask();
   const finished = finish(state.active, result);
   state.history.unshift(finished);
   state.active = null;
   persist();
   openReview(finished);
-  if (finished.moves.some((_, index) => index % 2 === (finished.color === 'w' ? 0 : 1))) startReview();
+  if (state.preferences.autoReview && playerMoveCount(finished)) startReview();
 }
 
 function commitMove(move, refocus) {
-  live.move(move);
+  if (timeExpired()) return;
+  const color = live.turn();
+  stopClock();
+  const completedMove = live.move(move);
+  if (state.active.clock) state.active.clock[color] += state.active.clock.increment;
   state.active.moves.push(move);
+  if (native && state.preferences.haptics) native.postMessage({ action: 'haptic', text: completedMove.captured ? 'capture' : 'move' });
   hint = null;
   selected = null;
   error = null;
@@ -492,7 +682,9 @@ function commitMove(move, refocus) {
 
 function maybeAskOpponent() {
   const game = state.active;
-  if (screen !== 'play' || !game || game.color === live.turn() || task || error) return;
+  if (screen !== 'play' || !game || game.paused || !foreground || document.hidden ||
+      game.color === live.turn() || task || error) return;
+  if (timeExpired()) return;
   void runTask('ai', async (signal) => {
     const result = await engine.search(positionCommand(game.moves), playingStyle(game.elo), signal);
     signal.throwIfAborted();
@@ -506,20 +698,23 @@ function maybeAskOpponent() {
 
 function askHint() {
   const game = state.active;
-  if (!game.assist || game.color !== live.turn()) return;
+  if (!game.assist || game.hints === false || game.paused || game.color !== live.turn()) return;
+  const mode = state.preferences.hintMode;
   void runTask('hint', async (signal) => {
-    const search = await engine.search(positionCommand(game.moves), hintStyle, signal);
+    const styles = mode === 'single' ? { limit: 'depth 12' } : { limit: 'depth 11', lines: 2 };
+    const search = await engine.search(positionCommand(game.moves), styles, signal);
     signal.throwIfAborted();
-    const candidate = live.moves({ verbose: true }).find((move) => uci(move) === search.move);
-    if (!candidate) throw new Error('No hint was available. Try again.');
-    hint = { move: search.move, san: candidate.san, revealed: false };
+    const ideas = hintIdeas(live, search.lines, mode);
+    if (!ideas.length) throw new Error('No hint was available. Try again.');
+    hint = { ideas, index: 0, revealed: false };
   });
 }
 
 function takeBack() {
   const game = state.active;
-  const humanPly = game.moves.findLastIndex((_, index) => index % 2 === (game.color === 'w' ? 0 : 1));
-  if (!game.assist || humanPly < 0) return;
+  if (!canTakeBack(game) || !playerMoveCount(game)) return;
+  const humanPly = game.moves.findLastIndex((_, index) =>
+    index >= (game.openingPly || 0) && index % 2 === (game.color === 'w' ? 0 : 1));
   stopTask();
   game.moves = game.moves.slice(0, humanPly);
   live = boardAt(game.moves);
@@ -576,12 +771,14 @@ function startReview() {
   const view = review;
   const game = view.game;
   if (task?.kind === 'review') return;
-  if (game.review?.version !== REVIEW_VERSION) game.review = { version: REVIEW_VERSION, rows: [], complete: false };
+  if (game.review?.version !== REVIEW_VERSION) game.review = {
+    version: REVIEW_VERSION, rows: [], complete: false, depth: state.preferences.reviewDepth,
+  };
   if (game.review.complete) return;
   const progress = game.review;
-  const human = game.color === 'w' ? 0 : 1;
+  const first = firstPlayerPly(game);
   void runTask('review', async (signal) => {
-    for (let ply = human + progress.rows.length * 2; ply < game.moves.length; ply += 2) {
+    for (let ply = first + progress.rows.length * 2; ply < game.moves.length; ply += 2) {
       const row = await analyzeMove(engine, game, ply, signal);
       signal.throwIfAborted();
       progress.rows.push(row);
@@ -591,7 +788,7 @@ function startReview() {
       const progressElement = root.querySelector('.review-progress');
       if (progressElement) {
         progressElement.querySelector('p').textContent = 'Analyzing your moves · ' + progress.rows.length + '/' +
-          Math.ceil((game.moves.length - human) / 2);
+          playerMoveCount(game);
         progressElement.querySelector('progress').value = progress.rows.length;
       }
     }
@@ -658,20 +855,51 @@ function tryDrillMove(move) {
   });
 }
 
-async function shareGame() {
-  const text = makePgn(review.game);
-  const filename = 'ChessIos-' + review.game.startedAt.slice(0, 10) + '.pgn';
+function shareText(text, filename, type) {
   if (native) {
     native.postMessage({ action: 'share', filename, text });
     return;
   }
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/x-chess-pgn' }));
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 2500);
-  announce('PGN exported');
+}
+
+function shareGame() {
+  shareText(makePgn(review.game), 'ChessIos-' + review.game.startedAt.slice(0, 10) + '.pgn', 'application/x-chess-pgn');
+  announce('PGN ready to share');
+}
+
+async function importData(file) {
+  if (!file) return;
+  try {
+    if (file.size > MAX_BACKUP_BYTES) throw new Error('This backup is too large to import.');
+    const content = await file.text();
+    if (screen !== 'settings') return;
+    const imported = mergeBackup(state, content);
+    Object.assign(state, imported.state);
+    live = state.active ? boardAt(state.active.moves) : new Chess();
+    persist();
+    if (screen === 'settings') render();
+    announce(imported.added ? 'Imported ' + imported.added + (imported.added === 1 ? ' game' : ' games') : 'Backup merged');
+  } catch (caught) {
+    announce(caught.message);
+  }
+}
+
+function showTextFile(title, path) {
+  const dialog = root.querySelector('#dialog');
+  dialog.innerHTML = '<h2>' + title + '</h2><p></p><div class="actions">' +
+    (path === 'privacy' ? btn('View online', 'privacy-link') : '') +
+    btn('Done', 'close-dialog', { className: 'primary' }) + '</div>';
+  dialog.showModal();
+  // The native file URL disallows fetch. The build embeds the same text distributed in the repository.
+  const content = window.chessIosDocuments?.[path];
+  dialog.querySelector('p').textContent = content || 'This information could not be loaded.';
+  dialog.querySelector('p').classList.add('document');
 }
 
 function setElo(elo) {
@@ -687,6 +915,7 @@ const actions = {
   play: () => navigate('play'),
   history: () => navigate('history'),
   train: () => navigate('train'),
+  settings: () => navigate('settings'),
   'choose-side': ({ side }) => {
     state.settings.side = side;
     persist();
@@ -699,26 +928,37 @@ const actions = {
     window.scrollTo(0, 0);
   },
   'live-square': ({ square }) => {
-    if (live.turn() !== state.active.color) return;
+    if (state.active.paused || live.turn() !== state.active.color) return;
     if (task?.kind === 'hint') stopTask();
     tapSquare(live, square, 'live-square', (move) => commitMove(move, true));
   },
   'retry-ai': () => { error = null; maybeAskOpponent(); },
   hint: askHint,
   'reveal-hint': () => { hint.revealed = true; render(); },
+  'show-hint': ({ index }) => { hint.index = Number(index); render(); },
+  'pause-clock': () => {
+    if (timeExpired()) return;
+    state.active.paused = !state.active.paused;
+    if (state.active.paused) { stopClock(); stopTask(); }
+    persist();
+    render();
+    maybeAskOpponent();
+  },
   undo: takeBack,
   resign: () => {
     stopTask();
+    stopClock();
+    persist();
     confirmAction('Resign this game?', 'The game will be recorded as a loss. You can review the moves you played.', 'confirm-resign', 'Resign');
   },
   'confirm-resign': () => { document.querySelector('#dialog').close(); ended({ winner: opposite(state.active.color), reason: 'Resignation' }); },
-  'close-dialog': () => { document.querySelector('#dialog').close(); maybeAskOpponent(); },
+  'close-dialog': () => { document.querySelector('#dialog').close(); syncClock(); maybeAskOpponent(); },
   'open-review': ({ id }) => openReview(state.history.find((game) => game.id === id)),
   rematch: () => {
     if (state.active) confirmAction('Start a rematch?', 'This replaces your unfinished practice game.', 'confirm-rematch', 'Start rematch');
     else actions['confirm-rematch']();
   },
-  'confirm-rematch': () => begin({ side: review.game.color, elo: review.game.elo, assist: review.game.assist }),
+  'confirm-rematch': () => begin({ ...review.game, side: review.game.color }),
   analyze: startReview,
   'pause-review': () => { stopTask(); render(); },
   'review-ply': ({ ply }) => showPly(Number(ply)),
@@ -748,6 +988,25 @@ const actions = {
     if (drill.status === 'solved' || drill.status === 'checking') return;
     tapSquare(boardAt(drill.game.moves, drill.row.ply), square, 'drill-square', tryDrillMove);
   },
+  'retry-drill': () => openDrill(drill.game, drill.row),
+  'export-backup': () => shareText(createBackup(state), 'ChessIos-backup.json', 'application/json'),
+  'clear-data': () => confirmAction('Clear saved data?', 'This removes your games, current practice game, and preferences from this device.', 'confirm-clear-data', 'Clear data'),
+  'confirm-clear-data': () => {
+    stopTask();
+    stopClock();
+    Object.assign(state, initialState());
+    live = new Chess();
+    resetFilters();
+    persist();
+    render();
+    announce('Saved data cleared');
+  },
+  privacy: () => showTextFile('Privacy policy', 'privacy'),
+  'privacy-link': () => {
+    if (native) native.postMessage({ action: 'privacy', text: '' });
+    else window.open('https://github.com/Tenslaster/ChessIos/blob/main/PRIVACY.md', '_blank', 'noopener,noreferrer');
+  },
+  licenses: () => showTextFile('Licenses', 'licenses'),
   'drill-hint': () => { drill.hinting = true; render(); },
   'drill-reveal': () => { drill.revealed = true; render(); },
 };
@@ -765,16 +1024,53 @@ root.addEventListener('change', (event) => {
     setElo(target.value || state.settings.elo);
     persist();
   }
-  if (target.id === 'assist') {
-    state.settings.assist = target.checked;
+  if (target.dataset.group === 'game') {
+    expandedSetup = root.querySelector('#setup-help').open;
+    const value = target.type === 'checkbox' ? target.checked : target.value;
+    if (target.id === 'assist') state.settings.assist = value;
+    else Object.assign(state.settings, trainingSettings({ ...state.settings, [target.id]: value }));
     persist();
+    if (target.id === 'timeControl' || target.id === 'assist') render('#' + target.id);
+    else if (target.type === 'number') target.value = state.settings[target.id];
+  }
+  if (target.dataset.group === 'preferences') {
+    const value = target.type === 'checkbox' ? target.checked : target.value;
+    state.preferences = preferences({ ...state.preferences, [target.id]: value });
+    persist();
+    render('#' + target.id);
+  }
+  if (target.id === 'resultFilter') { resultFilter = target.value; render('#resultFilter'); }
+  if (target.id === 'practiceFilter') { practiceFilter = target.value; render('#practiceFilter'); }
+  if (target.id === 'backup-file') {
+    const file = target.files?.[0];
+    target.value = '';
+    void importData(file);
   }
   if (target.id === 'mistakes-only') {
     review.mistakesOnly = target.checked;
     render('#mistakes-only');
   }
 });
-root.addEventListener('cancel', () => setTimeout(maybeAskOpponent, 0), true);
+root.addEventListener('cancel', () => setTimeout(() => { syncClock(); maybeAskOpponent(); }, 0), true);
+root.addEventListener('toggle', ({ target }) => {
+  if (target.id === 'setup-help' && target.isConnected) expandedSetup = target.open;
+}, true);
+
+function resetFilters() {
+  expandedSetup = false;
+  resultFilter = 'all';
+  practiceFilter = 'all';
+}
+
+document.addEventListener('keydown', (event) => {
+  if (screen !== 'review' || root.querySelector('#dialog')?.open ||
+      !['ArrowLeft', 'ArrowRight'].includes(event.key) || /^(INPUT|SELECT|TEXTAREA)$/.test(event.target.tagName)) return;
+  const control = root.querySelector('[aria-label="' + (event.key === 'ArrowLeft' ? 'Previous position' : 'Next position') + '"]');
+  if (control && !control.disabled) {
+    event.preventDefault();
+    control.click();
+  }
+});
 
 render();
 maybeAskOpponent();

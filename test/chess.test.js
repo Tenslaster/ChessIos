@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { Chess, boardAt, finish, gradeMove, makePgn, newGame, outcome, precision, practiceQueue, restore } from '../web/model.js';
+import { Chess, boardAt, finish, gradeMove, makePgn, newGame, outcome, precision, practiceQueue, restore, initialState, uci } from '../web/model.js';
 import { ChessEngine, chooseOpponentMove, parseInfo, playingStyle, positionCommand } from '../web/engine.js';
 import { analyzeMove, explanation } from '../web/review.js';
 import { evaluationDisplay, positionEvaluation, whiteEvaluation } from '../web/evaluation.js';
 import { adjacentMove, movementSquares } from '../web/motion.js';
+import { OPENINGS, canTakeBack, clockText, firstPlayerPly, playerMoveCount, remainingTime } from '../web/options.js';
+import { hintIdeas } from '../web/coach.js';
+import { createBackup, mergeBackup } from '../web/backup.js';
 
 const startingDate = new Date('2026-12-02T12:00:00Z');
 const fool = ['f2f3', 'e7e5', 'g2g4', 'd8h4'];
@@ -147,4 +150,62 @@ test('an adjacent replay animates both castling pieces and reverses direction wh
   assert.deepEqual(movementSquares(backward.move, backward.backward), [['c8', 'e8'], ['d8', 'a8']]);
   assert.equal(adjacentMove(before, { ...after, color: 'b' }), null);
   assert.equal(adjacentMove(before, { ...after, moves: ['d2d4', 'e8c8'] }), null);
+});
+
+test('opening presets are legal and their setup moves do not affect review precision or takebacks', () => {
+  for (const opening of Object.keys(OPENINGS)) {
+    const game = newGame({ side: 'w', elo: 1000, assist: true, opening }, startingDate);
+    assert.doesNotThrow(() => boardAt(game.moves));
+    assert.equal(playerMoveCount(game), 0);
+    assert.equal(firstPlayerPly(game), game.moves.length);
+    game.moves.push(uci(boardAt(game.moves).moves({ verbose: true })[0]));
+    assert.equal(playerMoveCount(game), 1);
+  }
+  const black = newGame({ side: 'b', elo: 1000, opening: 'sicilian' }, startingDate);
+  assert.equal(firstPlayerPly(black), 3);
+  assert.equal(playerMoveCount(black), 0);
+});
+
+test('clock presets, custom bounds, display rounding and existing untimed games', () => {
+  const timed = newGame({ side: 'w', elo: 1000, assist: true, timeControl: '3+2' }, startingDate);
+  assert.deepEqual(timed.clock, { initial: 180000, increment: 2000, w: 180000, b: 180000 });
+  assert.equal(canTakeBack(timed), false);
+  assert.equal(remainingTime(timed.clock, 'w', 179200), 800);
+  assert.equal(remainingTime(timed.clock, 'b', 200000), 0);
+  assert.equal(clockText(800), '0:01');
+  assert.equal(clockText(0), '0:00');
+  assert.equal(canTakeBack({ assist: true }), true);
+  const custom = newGame({ side: 'w', elo: 1000, timeControl: 'custom', minutes: 0, increment: 800 }, startingDate);
+  assert.equal(custom.clock.initial, 60000);
+  assert.equal(custom.clock.increment, 60000);
+});
+
+test('smart coaching gives two close distinct ideas and avoids losing a forced mate', () => {
+  const board = new Chess();
+  const best = { depth: 11, score: { kind: 'cp', value: 24 }, pv: ['e2e4', 'e7e5'] };
+  const next = { depth: 11, score: { kind: 'cp', value: 14 }, pv: ['d2d4', 'd7d5'] };
+  const hints = hintIdeas(board, [best, next], 'smart');
+  assert.deepEqual(hints.map((hint) => hint.san), ['e4', 'd4']);
+  assert.match(hints[0].advice, /pawn in the center/);
+  assert.equal(hintIdeas(board, [best, next], 'single').length, 1);
+  assert.equal(hintIdeas(board, [best, { ...next, score: { kind: 'mate', value: -2 } }], 'two').length, 1);
+  assert.equal(hintIdeas(board, [best, { ...next, depth: 10 }], 'two').length, 1);
+});
+
+test('backup round trip validates games, keeps existing games and merges drill progress', () => {
+  const first = finish({ ...newGame({ side: 'w', elo: 1487 }, startingDate), id: 'existing', moves: fool },
+    { winner: 'b', reason: 'Checkmate' }, startingDate);
+  const second = { ...first, id: 'imported' };
+  const current = { ...initialState(), history: [first], drills: { 'existing:2': { attempts: 2, mastered: true } } };
+  const imported = { ...initialState(), preferences: { theme: 'sage', coordinates: false }, history: [first, second],
+    drills: { 'existing:2': { attempts: 3, mastered: false } } };
+  const merged = mergeBackup(current, createBackup(imported));
+  assert.equal(merged.added, 1);
+  assert.equal(merged.state.history.length, 2);
+  assert.equal(merged.state.preferences.theme, 'sage');
+  assert.deepEqual(merged.state.drills['existing:2'], { attempts: 3, mastered: true });
+  assert.equal(current.history.length, 1);
+  assert.throws(() => mergeBackup(current, createBackup({ ...imported, history: [{ ...second, moves: ['a2h8'] }] })),
+    /illegal move/);
+  assert.throws(() => mergeBackup(current, '{"history":[]}'), /supported/);
 });

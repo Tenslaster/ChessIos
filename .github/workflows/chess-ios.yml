@@ -11,6 +11,7 @@ on:
       - 'scripts/**'
       - 'test/**'
       - 'NOTICE.txt'
+      - 'PRIVACY.md'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/chess-ios.yml'
@@ -59,6 +60,8 @@ jobs:
           test -x "$app/ChessIos"
           test -s "$app/dist/index.html"
           test -s "$app/dist/engine-resource.js"
+          test -s "$app/dist/documents.js"
+          plutil -lint "$app/PrivacyInfo.xcprivacy"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist" | grep -qx 'com.tenslaster.chessios'
           mkdir -p "$RUNNER_TEMP/chess-package/Payload"
           cp -R "$app" "$RUNNER_TEMP/chess-package/Payload/"

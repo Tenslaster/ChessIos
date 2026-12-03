@@ -1,4 +1,5 @@
 import { Chess } from 'chess.js';
+import { OPENINGS, defaultPreferences, makeClock, preferences, trainingSettings } from './options.js';
 
 export { Chess };
 export const MIN_ELO = 400;
@@ -18,13 +19,18 @@ export function newGame(settings, now = new Date()) {
   const color = settings.side === 'random'
     ? (Math.random() < 0.5 ? 'w' : 'b')
     : settings.side;
+  const options = trainingSettings(settings);
+  const openingMoves = OPENINGS[options.opening].moves;
   return {
+    ...options,
     id: globalThis.crypto?.randomUUID?.() || now.getTime() + '-' + Math.random().toString(36).slice(2),
     color,
     elo: limitElo(settings.elo),
     assist: settings.assist,
     startedAt: now.toISOString(),
-    moves: [],
+    moves: [...openingMoves],
+    openingPly: openingMoves.length,
+    clock: makeClock(options),
   };
 }
 
@@ -60,7 +66,8 @@ export function resultCode(game) {
 
 export function makePgn(game) {
   const board = boardAt(game.moves);
-  board.setHeader('Event', 'ChessIos practice');
+  board.setHeader('Event', game.opening && game.opening !== 'standard' ? OPENINGS[game.opening].name : 'ChessIos practice');
+  if (game.clock) board.setHeader('TimeControl', game.clock.initial / 1000 + '+' + game.clock.increment / 1000);
   board.setHeader('Site', 'ChessIos');
   board.setHeader('Date', game.startedAt.slice(0, 10).replaceAll('-', '.'));
   board.setHeader('Round', '-');
@@ -119,7 +126,8 @@ export function practiceQueue(history, stats = {}) {
 }
 
 export const initialState = () => ({
-  settings: { side: 'w', elo: 1000, assist: true },
+  settings: { side: 'w', elo: 1000, assist: true, ...trainingSettings({}) },
+  preferences: defaultPreferences(),
   active: null,
   history: [],
   drills: {},
@@ -133,7 +141,9 @@ export function restore(raw) {
     const settings = { ...initialState().settings, ...saved.settings };
     settings.side = ['w', 'b', 'random'].includes(settings.side) ? settings.side : 'w';
     settings.elo = limitElo(settings.elo);
-    return { ...initialState(), ...saved, settings };
+    return { ...initialState(), ...saved,
+      settings: { ...settings, ...trainingSettings(settings) },
+      preferences: preferences(saved.preferences) };
   } catch {
     return initialState();
   }

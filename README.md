@@ -8,12 +8,13 @@ ChessIos is an offline chess trainer for iPhone and iPad. Play Stockfish at a di
 
 | In the app | What you can do |
 | --- | --- |
-| **Play** | Choose White, Black, or a random side. Set a custom AI difficulty from 400 to 3000 Elo or pick a preset. Turn on training help for legal-move highlights, hints, and takebacks. Resume an unfinished game when you reopen the app. |
+| **Play** | Choose White, Black, or a random side. Set a custom AI difficulty from 400 to 3000 Elo or pick a preset. Choose an opening and play untimed, with a clock preset, or with your own minutes and increment. Set legal-move dots, hints, and untimed takebacks separately. Resume an unfinished game when you reopen the app. |
 | **Game review** | See your precision percentage and which moves were strongest or cost you the most. Step through your game with the black-and-white evaluation bar, then replay your move or Stockfish’s alternative. Review automatically begins when you finish a game, and you can pause and continue it. |
-| **Practice** | Retry positions from your own games, starting with the largest mistakes. Ask for a hint, try a different move, or reveal the solution. Solve a position without revealing the solution to mark it mastered. |
-| **History** | Reopen past games, track wins and recent precision, start a rematch, or export a game as a standard PGN file. |
+| **Practice** | Retry positions from your own games, starting with the largest mistakes. Ask for a hint, try a different move, or reveal the solution. Filter by mastered or unfinished positions. Solve a position without revealing the solution to mark it mastered. |
+| **History** | Reopen past games, track wins and recent precision, start a rematch, or export a game as a standard PGN file. Filter by result. |
+| **Settings** | Pick a theme, coordinates, piece animation, and move haptics. Choose the coach’s hint mode and review depth. Import or export a local backup. |
 
-Stockfish is always your opponent. Games, review results, and practice progress are stored on your device. The app works offline without an account or a server.
+Smart coaching offers a second hint when the engine finds a viable alternative. Hint choices reveal suggested moves and explain the ideas when requested. Opening practice starts from the named opening and excludes its preset moves from your precision. Timed games pause when you switch tabs or background the app. Stockfish is always your opponent. Games, review results, and practice progress are stored on your device. The app works offline without an account or a server.
 
 ### Difficulty and precision
 
@@ -52,3 +53,5 @@ Select the `ChessIos` scheme and an iOS simulator. For a quicker browser preview
 | `.github/workflows/chess-ios.yml` | GitHub Actions build for the unsigned IPA |
 
 ChessIos uses **Stockfish.js 18** for play and analysis and **chess.js 1.4** for legal moves and notation. See [third-party notices](NOTICE.txt) for licenses and matching source.
+
+For a future TestFlight or App Store release, see [App Store preparation](APP_STORE.md) and the [privacy policy](PRIVACY.md).

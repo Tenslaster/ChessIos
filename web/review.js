@@ -1,8 +1,7 @@
 import { boardAt, gradeMove, PIECE_NAMES, sanLine, uci } from './model.js';
 import { positionCommand } from './engine.js';
 
-const standard = { limit: 'depth 13' };
-export const hintStyle = { limit: 'depth 12' };
+
 
 const materialValue = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
@@ -75,13 +74,14 @@ export async function analyzeMove(engine, game, ply, signal) {
   const playedUci = game.moves[ply];
   const legal = board.moves({ verbose: true });
   const position = positionCommand(game.moves, ply);
-  const bestResult = await engine.search(position, standard, signal);
+  const analysis = { limit: game.review?.depth === 15 ? 'depth 15' : 'depth 13' };
+  const bestResult = await engine.search(position, analysis, signal);
   const best = bestResult.lines[0];
   if (!best) throw new Error('Stockfish did not return a score. Try again.');
   const bestUci = best.pv[0];
   const played = bestUci === playedUci
     ? best
-    : (await engine.search(position, { ...standard, only: playedUci }, signal)).lines[0];
+    : (await engine.search(position, { ...analysis, only: playedUci }, signal)).lines[0];
   if (!played || played.pv[0] !== playedUci) throw new Error('Stockfish could not score this move. Try again.');
   const [bestLine, playedLine] = [sanLine(board, best.pv), sanLine(board, played.pv)];
   return {

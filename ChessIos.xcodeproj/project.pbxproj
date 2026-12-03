@@ -8,6 +8,9 @@
     C12000000000000000000002 = {isa = PBXBuildFile; fileRef = C12000000000000000000012; };
     C12000000000000000000003 = {isa = PBXBuildFile; fileRef = C12000000000000000000013; };
 
+    C12000000000000000000004 = {isa = PBXBuildFile; fileRef = C12000000000000000000016; };
+
+    C12000000000000000000016 = {isa = PBXFileReference; lastKnownFileType = text.xml; path = Native/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
     C12000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Native/ChessIosApp.swift; sourceTree = "<group>"; };
     C12000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
     C12000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = folder; path = dist; sourceTree = "<group>"; };
@@ -18,6 +21,7 @@
       C12000000000000000000012,
       C12000000000000000000013,
       C12000000000000000000015,
+      C12000000000000000000016,
       C12000000000000000000021,
     ); sourceTree = "<group>"; };
     C12000000000000000000021 = {isa = PBXGroup; children = (C12000000000000000000014, ); name = Products; sourceTree = "<group>"; };
@@ -51,7 +55,7 @@
 
     C12000000000000000000040 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C12000000000000000000001, ); runOnlyForDeploymentPostprocessing = 0; };
     C12000000000000000000041 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-    C12000000000000000000042 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (C12000000000000000000002, C12000000000000000000003, ); runOnlyForDeploymentPostprocessing = 0; };
+    C12000000000000000000042 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (C12000000000000000000002, C12000000000000000000003, C12000000000000000000004, ); runOnlyForDeploymentPostprocessing = 0; };
 
     C12000000000000000000050 = {isa = XCConfigurationList; buildConfigurations = (C12000000000000000000060, C12000000000000000000061, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
     C12000000000000000000051 = {isa = XCConfigurationList; buildConfigurations = (C12000000000000000000062, C12000000000000000000063, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };

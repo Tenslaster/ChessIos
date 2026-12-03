@@ -14,6 +14,7 @@ struct ChessIosApp: App {
 }
 
 private struct ChessWebView: UIViewRepresentable {
+    @Environment(\.scenePhase) private var scenePhase
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
@@ -35,7 +36,9 @@ private struct ChessWebView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.setForeground(scenePhase == .active, in: view)
+    }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "chess")
@@ -68,6 +71,23 @@ private struct ChessWebView: UIViewRepresentable {
             return tap.numberOfTapsRequired == 2 &&
                 tap.numberOfTouchesRequired == doubleTap.numberOfTouchesRequired &&
                 target.isDescendant(of: view.scrollView)
+        }
+
+        private var foreground = true
+
+        func setForeground(_ active: Bool, in view: WKWebView) {
+            guard foreground != active else { return }
+            foreground = active
+            sendForeground(to: view)
+        }
+
+        private func sendForeground(to view: WKWebView) {
+            let value = foreground ? "true" : "false"
+            view.evaluateJavaScript("window.chessIosSetForeground?.(\(value))")
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            sendForeground(to: webView)
         }
 
         private let webDirectory = Bundle.main.resourceURL?.appendingPathComponent("dist", isDirectory: true)
@@ -121,9 +141,16 @@ private struct ChessWebView: UIViewRepresentable {
                 } catch {
                     message.webView?.evaluateJavaScript("window.chessIosSaveFailed?.()")
                 }
+            case "haptic":
+                let style: UIImpactFeedbackGenerator.FeedbackStyle = text == "capture" ? .medium : .soft
+                UIImpactFeedbackGenerator(style: style).impactOccurred()
+            case "privacy":
+                if let url = URL(string: "https://github.com/Tenslaster/ChessIos/blob/main/PRIVACY.md") {
+                    UIApplication.shared.open(url)
+                }
             case "share":
                 guard let view = message.webView, let filename = request["filename"],
-                      filename.range(of: #"^ChessIos-\d{4}-\d{2}-\d{2}\.pgn$"#, options: .regularExpression) != nil
+                      filename == "ChessIos-backup.json" || filename.range(of: #"^ChessIos-\d{4}-\d{2}-\d{2}\.pgn$"#, options: .regularExpression) != nil
                 else { return }
                 share(text: text, filename: filename, from: view)
             default:
